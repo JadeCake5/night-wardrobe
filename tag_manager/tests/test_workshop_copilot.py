@@ -38,8 +38,8 @@ class WorkshopCopilotContractTests(unittest.TestCase):
 
     def testIsland挂载点与产物(self) -> None:
         self.assertIn('id="workshop-copilot-root"', self.tpl)
-        self.assertIn("/static/copilot/copilot.js?v=84", self.tpl)
-        self.assertIn("/static/copilot/copilot.css?v=84", self.tpl)
+        self.assertIn("/static/copilot/copilot.js?v=85", self.tpl)
+        self.assertIn("/static/copilot/copilot.css?v=85", self.tpl)
         self.assertIn("e.mount=", self.island_js)
         self.assertIn("e.unmount=", self.island_js)
         self.assertIn("var WorkshopCopilotIsland=", self.island_js)
@@ -521,8 +521,8 @@ class WorkshopLlmSettingsContractTests(unittest.TestCase):
     def test侧栏不再包含AI设置入口(self) -> None:
         self.assertNotIn('href="/llm"', self.base)
         self.assertNotIn("AI 设置", self.base)
-        self.assertIn("v1.27.0", self.base)
-        self.assertIn("style.css?v=94", self.base)
+        self.assertIn("v1.27.1", self.base)
+        self.assertIn("style.css?v=95", self.base)
 
     def test工坊header有设置按钮与dialog(self) -> None:
         self.assertIn('id="wsLlmSettingsBtn"', self.tpl)
@@ -533,7 +533,7 @@ class WorkshopLlmSettingsContractTests(unittest.TestCase):
 
     def test工坊设置走JSON接口(self) -> None:
         self.assertIn("/api/copilot/settings", self.tpl)
-        self.assertIn("/static/copilot-settings.js?v=5", self.tpl)
+        self.assertIn("/static/copilot-settings.js?v=6", self.tpl)
         for field in ("base_url", "api_key", "model", "default_system_prompt"):
             self.assertIn(f'name="{field}"', self.tpl)
         self.assertNotIn('action="/llm/settings"', self.tpl)
@@ -549,9 +549,24 @@ class WorkshopLlmSettingsContractTests(unittest.TestCase):
     def test弹层复用folder_dialog样式(self) -> None:
         self.assertIn("#wsLlmSettingsDialog textarea", self.style)
         self.assertIn(".folder-dialog textarea", self.style)
-        self.assertIn("/static/copilot/copilot.js?v=84", self.tpl)
-        self.assertIn("/static/workshop-copilot.js?v=77", self.tpl)
-        self.assertIn("/static/copilot-settings.js?v=5", self.tpl)
+        self.assertIn("/static/copilot/copilot.js?v=85", self.tpl)
+        self.assertIn("/static/workshop-copilot.js?v=78", self.tpl)
+        self.assertIn("/static/copilot-settings.js?v=6", self.tpl)
+
+
+
+class WorkshopSPAAsyncLoadingTests(unittest.TestCase):
+    """测试 SPA 异步脚本加载兼容性"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import pathlib
+        base_dir = pathlib.Path(__file__).parent.parent
+        cls.tpl = (base_dir / "templates" / "workshop.html").read_text(encoding="utf-8")
+
+    def test_init_waits_for_async_copilot(self) -> None:
+        self.assertIn("setTimeout(initCopilot, 50)", self.tpl)
+        self.assertIn("setTimeout(initSettings, 50)", self.tpl)
 
 
 if __name__ == "__main__":

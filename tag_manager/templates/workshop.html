@@ -293,10 +293,10 @@
   </div>
 </dialog>
 
-<link rel="stylesheet" href="/static/copilot/copilot.css?v=84">
-<script src="/static/copilot/copilot.js?v=84"></script>
-<script src="/static/workshop-copilot.js?v=77"></script>
-<script src="/static/copilot-settings.js?v=5"></script>
+<link rel="stylesheet" href="/static/copilot/copilot.css?v=85">
+<script src="/static/copilot/copilot.js?v=85"></script>
+<script src="/static/workshop-copilot.js?v=78"></script>
+<script src="/static/copilot-settings.js?v=6"></script>
 <script>
 var charsData = {{ characters|tojson }};
 var recipesData = { artist_mix: [], scene: [], negative: [], params: [] };
@@ -856,17 +856,27 @@ if (document.readyState === 'complete') {
 } else {
   window.addEventListener('load', restoreWorkshopState, { once: true });
 }
-if (window.WorkshopCopilot && window.WorkshopCopilot.init) {
-  window.WorkshopCopilot.init({
-    workbench: document.getElementById('wsWorkbench'),
-    drawer: document.getElementById('copilotDrawer'),
-    mask: document.getElementById('copilotMask'),
-    openBtn: document.getElementById('wsCopilotBtn'),
-    closeBtn: document.getElementById('copilotClose'),
-    island: document.getElementById('workshop-copilot-root'),
-    resizer: document.getElementById('copilotResizer'),
-  });
-}
-if (window.CopilotSettings && window.CopilotSettings.bind) window.CopilotSettings.bind();
+  (function initCopilot() {
+    if (window.WorkshopCopilot && window.WorkshopCopilot.init) {
+      window.WorkshopCopilot.init({
+        workbench: document.getElementById('wsWorkbench'),
+        drawer: document.getElementById('copilotDrawer'),
+        mask: document.getElementById('copilotMask'),
+        openBtn: document.getElementById('wsCopilotBtn'),
+        closeBtn: document.getElementById('copilotClose'),
+        island: document.getElementById('workshop-copilot-root'),
+        resizer: document.getElementById('copilotResizer'),
+      });
+    } else {
+      setTimeout(initCopilot, 50);
+    }
+  })();
+  (function initSettings() {
+    if (window.CopilotSettings && window.CopilotSettings.bind) {
+      window.CopilotSettings.bind();
+    } else {
+      setTimeout(initSettings, 50);
+    }
+  })();
 </script>
 {% endblock %}

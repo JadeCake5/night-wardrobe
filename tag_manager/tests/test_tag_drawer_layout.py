@@ -104,9 +104,24 @@ class TagDrawerTemplateContractTests(unittest.TestCase):
 
     def test版本面(self) -> None:
         base_html = (Path(app_module.BASE_DIR) / "templates" / "base.html").read_text(encoding="utf-8")
-        self.assertIn("v1.27.1", base_html)
-        self.assertIn("style.css?v=95", base_html)
-        self.assertEqual(app_module.app.version, "1.27.1")
+        self.assertIn("v1.27.2", base_html)
+        self.assertIn("style.css?v=96", base_html)
+        self.assertEqual(app_module.app.version, "1.27.2")
+
+    def test侧栏滚动布局(self) -> None:
+        self.assertIn(".app-sidebar", self.style)
+        self.assertIn("min-height: 0", self.style)
+        self.assertIn("overflow: hidden", self.style)
+        
+        # 验证窄轨导航自身具备滚动能力
+        self.assertIn(".side-nav", self.style)
+        self.assertIn("overflow-y: auto", self.style)
+        self.assertIn("flex: 1", self.style)
+        self.assertIn("overscroll-behavior: contain", self.style)
+        
+        # 验证暗色系滚动条样式
+        self.assertIn("scrollbar-width: thin", self.style)
+        self.assertIn(".side-nav::-webkit-scrollbar", self.style)
 
 
 if __name__ == "__main__":

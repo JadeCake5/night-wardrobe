@@ -53,6 +53,14 @@ async def create_video_decrypt_job(
     return JSONResponse(status_code=202, content=job)
 
 
+@router.get("/api/video-decrypt/state")
+def video_decrypt_state():
+    return {
+        "runtime": video_decrypt_service.inspect_runtime(),
+        "jobs": video_decrypt_service.list_jobs(),
+    }
+
+
 @router.get("/api/video-decrypt/jobs/{job_id}")
 def video_decrypt_job_status(job_id: int):
     job = video_decrypt_service.get_job(job_id)
@@ -61,7 +69,9 @@ def video_decrypt_job_status(job_id: int):
     return job
 
 
+# 同时挂载旧页面路径与 /api 前缀路径，兼容新旧前端下载调用
 @router.get("/video-decrypt/jobs/{job_id}/download")
+@router.get("/api/video-decrypt/jobs/{job_id}/download")
 def download_video_decrypt_job(job_id: int):
     try:
         path, filename = video_decrypt_service.get_download(job_id)

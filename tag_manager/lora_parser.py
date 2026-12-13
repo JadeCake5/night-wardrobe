@@ -75,7 +75,7 @@ def merge_tag_frequency(metadata: dict) -> dict[str, int]:
         for tag, count in group.items():
             try:
                 merged[tag] = merged.get(tag, 0) + int(count)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
     return merged
 
@@ -112,10 +112,14 @@ def parse_civitai_info(text: str) -> dict:
     if not isinstance(data, dict):
         raise LoraParseError("Civitai 元数据不是 JSON 对象")
 
-    trained = data.get("trainedWords") or data.get("trained_words") or []
+    trained = data.get("trainedWords", data.get("trained_words", []))
+    if trained is None:
+        trained = []
     if isinstance(trained, str):
         trained = [trained]
-    trained_words = [str(w).strip() for w in trained if str(w).strip()]
+    if not isinstance(trained, list) or any(not isinstance(word, str) for word in trained):
+        raise LoraParseError("触发词字段必须为字符串或字符串列表")
+    trained_words = [word.strip() for word in trained if word.strip()]
 
     weight = None
     for key in ("recommendedWeight", "strength", "weight"):

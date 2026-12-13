@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from . import import_magic_book
 from .db import connect
 
 API_VERSION = "v1"
@@ -790,3 +791,19 @@ def import_tag_library(payload: TagLibraryImportRequest) -> dict:
         "tags_created": created,
         "tags_updated": updated,
     }
+
+
+@router.post(
+    "/tag-library/import-magic-book",
+    responses=ERROR_RESPONSES,
+    summary="导入本地魔导书",
+)
+def import_magic_book_library() -> dict:
+    path = import_magic_book.MAGIC_BOOK_PATH
+    if not path.is_file():
+        raise api_error(
+            status.HTTP_404_NOT_FOUND, "magic_book_not_found",
+            "未找到魔导书文件（提示词/魔导书.xlsx）",
+        )
+    result = import_magic_book.import_magic_book(path)
+    return {"ok": True, "sheets": result, "total_imported": sum(result.values())}

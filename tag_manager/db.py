@@ -262,6 +262,38 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 UNIQUE (session_id, seq)
             );
 
+            CREATE TABLE IF NOT EXISTS comfy_deploy_scripts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                app_name TEXT NOT NULL DEFAULT '',
+                volume_name TEXT NOT NULL DEFAULT '',
+                gpu_type TEXT NOT NULL DEFAULT '',
+                last_deploy_url TEXT NOT NULL DEFAULT '',
+                last_deploy_at TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS comfy_deploy_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                script_id INTEGER REFERENCES comfy_deploy_scripts(id) ON DELETE SET NULL,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                command TEXT NOT NULL DEFAULT '',
+                args_json TEXT NOT NULL DEFAULT '{}',
+                log_path TEXT NOT NULL DEFAULT '',
+                exit_code INTEGER,
+                result_url TEXT NOT NULL DEFAULT '',
+                error_code TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                started_at TEXT NOT NULL DEFAULT '',
+                completed_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
             CREATE INDEX IF NOT EXISTS idx_video_decrypt_jobs_status
             ON video_decrypt_jobs(status);
 
@@ -279,6 +311,12 @@ def init_db(db_path: Path = DB_PATH) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_copilot_messages_session_id
             ON copilot_messages(session_id);
+
+            CREATE INDEX IF NOT EXISTS idx_comfy_deploy_jobs_script_created
+            ON comfy_deploy_jobs(script_id, created_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_comfy_deploy_jobs_status
+            ON comfy_deploy_jobs(status);
             """
         )
         default_categories = [
@@ -561,6 +599,56 @@ def list_lora_cards(connect_factory=connect, offset: int = 0, limit: int | None 
 
 def get_lora_card(card_id: int, connect_factory=connect) -> dict | None:
     with connect_factory() as conn:
+        row = conn.execute("SELECT * FROM lora_cards WHERE id=?", (card_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def query_lora_cards(
+    q: str = "", base_model: str = "", offset: int = 0, limit: int = 60, connect_factory=connect,
+) -> dict:
+    """查询桌面端列表，底模分面仅受搜索词影响，便于切换底模。"""
+    clauses = ["1=1"]
+    params: list[str] = []
+    if q:
+        clauses.append("(name LIKE ? OR filename LIKE ? OR trigger_words LIKE ? OR notes LIKE ?)")
+        params.extend([f"%{q}%"] * 4)
+    search_where = " AND ".join(clauses)
+    # 解析器以“未知”表示缺失元数据，旧库也可能保存空值或空白。
+    model_expr = "CASE WHEN TRIM(COALESCE(base_model, '')) IN ('', '未知') THEN '__unknown__' ELSE TRIM(base_model) END"
+    with connect_factory() as conn:
+        base_models = [dict(row) for row in conn.execute(
+            f"SELECT {model_expr} AS name, COUNT(*) AS count FROM lora_cards "
+            f"WHERE {search_where} GROUP BY {model_expr} ORDER BY name", params,
+        ).fetchall()]
+        if base_model:
+            clauses.append(f"{model_expr}=?")
+            params.append(base_model.strip())
+        where = " AND ".join(clauses)
+        total = conn.execute(f"SELECT COUNT(*) FROM lora_cards WHERE {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT * FROM lora_cards WHERE {where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+    next_offset = offset + len(rows)
+    has_more = next_offset < total
+    return {
+        "rows": [dict(row) for row in rows], "total": total, "base_models": base_models,
+        "offset": offset, "limit": limit, "next_offset": next_offset if has_more else None,
+        "has_more": has_more,
+    }
+
+
+def patch_lora_card(card_id: int, changes: dict, connect_factory=connect) -> dict | None:
+    """只更新指定字段，允许清空文本，不复用会保留空值的导入合并逻辑。"""
+    allowed = {"suggested_weight", "trigger_words", "base_model", "notes", "civitai_text"}
+    if not changes or not changes.keys() <= allowed:
+        raise ValueError("必须提供允许更新的 LoRA 字段")
+    assignments = ", ".join(f"{column}=?" for column in changes)
+    with connect_factory() as conn:
+        conn.execute(
+            f"UPDATE lora_cards SET {assignments}, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            [*changes.values(), card_id],
+        )
         row = conn.execute("SELECT * FROM lora_cards WHERE id=?", (card_id,)).fetchone()
     return dict(row) if row else None
 

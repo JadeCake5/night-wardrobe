@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import sqlite3
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -13,6 +16,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.cors import CORSMiddleware
 
+from .comfy_deploy_routes import router as comfy_deploy_router
+from .comfy_deploy_service import comfy_deploy_service
+from .creation_routes import creation_router
 from .copilot_history import (
     adapt_history_for_llm,
     build_assistant_content,
@@ -42,6 +48,7 @@ from .folder_ops import (
     list_folder_options,
     move_gallery_images,
     move_managed_folder,
+    resolve_folder,
 )
 from .gallery import GALLERY_DIR, IMAGE_EXTENSIONS, export_gallery_zip, import_gallery_zip, ingest_saved_paths, save_gallery_bytes, scan_gallery
 from .import_magic_book import import_magic_book
@@ -54,21 +61,35 @@ from .tag_api import router as tag_api_router
 from .update_routes import router as update_router
 from .video_decrypt_routes import router as video_decrypt_router
 from .video_decrypt_service import video_decrypt_service
-from .workflows import WORKFLOW_DIR, WORKFLOW_EXTENSIONS, export_workflows_zip, import_workflows_zip, save_workflow_bytes, scan_workflows
+from .workflows import (
+    WORKFLOW_DIR,
+    WORKFLOW_EXTENSIONS,
+    WORKFLOW_UPLOAD_EXTENSIONS,
+    export_workflows_zip,
+    import_workflows_zip,
+    save_workflow_bytes,
+    scan_workflows,
+)
 
 DEV_MODE = os.environ.get("WARDROBE_DEV", "").lower() in ("1", "true", "yes")
+_SERVER_STARTED_AT = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+_SERVER_STARTED_MONOTONIC = time.monotonic()
 
-app = FastAPI(title="夜之主衣柜", version="1.27.2")
+app = FastAPI(title="夜之主衣柜", version="1.28.0")
 app.include_router(tag_api_router)
 app.include_router(video_decrypt_router)
 app.include_router(lora_router)
 app.include_router(manga_router)
 app.include_router(update_router)
+app.include_router(comfy_deploy_router)
+app.include_router(creation_router)
+# 本地桌面 Sidecar（Origin: null / 127.0.0.1:* / localhost:*）通过统一 CORS 访问 /api/* 与 SSE
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["urlpath"] = lambda value: "/".join(quote(part) for part in str(value).split("/"))
@@ -88,12 +109,14 @@ def startup() -> None:
     scan_gallery(initialize_db=False)
     video_decrypt_service.startup()
     manga_service.startup()
+    comfy_deploy_service.startup()
 
 
 @app.on_event("shutdown")
 def shutdown() -> None:
     video_decrypt_service.shutdown()
     manga_service.shutdown()
+    comfy_deploy_service.shutdown()
 
 
 def redirect(path: str) -> RedirectResponse:
@@ -279,7 +302,16 @@ def current_folder_info(folder: str, inventory_map: dict[str, FolderInventory]) 
 
 
 @app.get("/", response_class=HTMLResponse)
-def index(request: Request):
+def index(request: Request, legacy: str = "", embed: str = ""):
+    index_file = _app_dist_dir() / "index.html"
+    if (
+        index_file.is_file()
+        and legacy != "1"
+        and embed != "1"
+        and request.query_params.get("legacy") != "1"
+        and request.query_params.get("embed") != "1"
+    ):
+        return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
     with connect() as conn:
         stats = {
             "tags": conn.execute("SELECT COUNT(*) FROM tags").fetchone()[0],
@@ -774,8 +806,8 @@ def workflow_delete_folder(folder: str = Form(...), current: str = Form(""), rec
 @app.post("/workflows/upload")
 async def workflow_upload(file: UploadFile = File(...), folder: str = Form(""), title: str = Form(""), category: str = Form(""), notes: str = Form("")):
     folder = normalize_gallery_folder(folder)
-    if not file.filename or not file.filename.lower().endswith(".json"):
-        return workflows_redirect("只能上传 JSON 工作流文件", folder)
+    if not file.filename or Path(file.filename).suffix.lower() not in WORKFLOW_UPLOAD_EXTENSIONS:
+        return workflows_redirect("只能上传 JSON 或 PNG 工作流文件", folder)
     try:
         data = await file.read()
         filename = f"{folder}/{file.filename}" if folder else file.filename
@@ -798,7 +830,10 @@ def workflow_download(workflow_id: int):
         row = conn.execute("SELECT path, title FROM workflows WHERE id=?", (workflow_id,)).fetchone()
     if not row:
         return Response("工作流不存在", status_code=404)
-    path = WORKFLOW_DIR / row["path"]
+    try:
+        path = resolve_folder(WORKFLOW_DIR, row["path"])
+    except FolderOperationError:
+        return Response("工作流路径不合法", status_code=400)
     if not path.exists() or not path.is_file():
         return Response("工作流文件不存在", status_code=404)
     filename = row["title"] or path.name
@@ -885,6 +920,95 @@ def llm_chat(request: Request, message: str = Form(...)):
     except Exception as exc:
         answer = f"请求失败：{exc}"
     return templates.TemplateResponse(request, "llm.html", {"settings": settings, "answer": answer, "message": message})
+
+
+def _public_chat_settings(row) -> dict:
+    return {
+        "base_url": str(_row_value(row, "base_url") or ""),
+        "model": str(_row_value(row, "model") or ""),
+        "default_system_prompt": str(_row_value(row, "default_system_prompt") or ""),
+        "copilot_enabled": _copilot_enabled(row),
+        "has_key": bool(_row_value(row, "api_key")),
+    }
+
+
+@app.get("/api/llm/settings")
+def api_llm_settings_get():
+    with connect() as conn:
+        settings = conn.execute("SELECT * FROM llm_settings WHERE id=1").fetchone()
+    return _public_chat_settings(settings)
+
+
+@app.put("/api/llm/settings")
+async def api_llm_settings_put(request: Request):
+    try:
+        request_body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "请求体必须是有效的 JSON 对象"}, status_code=400)
+    if not isinstance(request_body, dict):
+        return JSONResponse({"error": "请求体必须是有效的 JSON 对象"}, status_code=400)
+    for key in ("base_url", "model", "default_system_prompt"):
+        if key in request_body and not isinstance(request_body[key], str):
+            return JSONResponse({"error": f"{key} 必须是字符串"}, status_code=400)
+    incoming_key = request_body.get("api_key")
+    if incoming_key is not None and not isinstance(incoming_key, str):
+        return JSONResponse({"error": "密钥必须是字符串"}, status_code=400)
+    if "copilot_enabled" in request_body and not isinstance(request_body["copilot_enabled"], bool):
+        return JSONResponse({"error": "助手启用状态必须是布尔值"}, status_code=400)
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM llm_settings WHERE id=1").fetchone()
+        settings = _public_chat_settings(row)
+        settings.update({key: request_body[key] for key in settings if key in request_body and key != "has_key"})
+        saved_key = _retain_blank_api_key(_row_value(row, "api_key") or "", incoming_key)
+        conn.execute(
+            """
+            UPDATE llm_settings
+            SET base_url=?, api_key=?, model=?, default_system_prompt=?, copilot_enabled=?
+            WHERE id=1
+            """,
+            (settings["base_url"].strip(), saved_key, settings["model"].strip(),
+             settings["default_system_prompt"], int(settings["copilot_enabled"])),
+        )
+        row = conn.execute("SELECT * FROM llm_settings WHERE id=1").fetchone()
+    return {"ok": True, "settings": _public_chat_settings(row)}
+
+
+@app.post("/api/llm/chat")
+async def api_llm_chat(request: Request):
+    try:
+        request_body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "请求体必须是有效的 JSON 对象"}, status_code=400)
+    if not isinstance(request_body, dict):
+        return JSONResponse({"error": "请求体必须是有效的 JSON 对象"}, status_code=400)
+    message = request_body.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return JSONResponse({"error": "请输入非空的对话消息"}, status_code=400)
+    raw_system_prompt = request_body.get("system_prompt")
+    if raw_system_prompt is not None and not isinstance(raw_system_prompt, str):
+        return JSONResponse({"error": "system_prompt 必须是字符串"}, status_code=400)
+    with connect() as conn:
+        settings = conn.execute("SELECT * FROM llm_settings WHERE id=1").fetchone()
+    api_key = str(_row_value(settings, "api_key") or "")
+    # 请求体包含非空字符串 system_prompt 时优先使用，否则回退数据库的 default_system_prompt
+    system_prompt = (
+        raw_system_prompt
+        if isinstance(raw_system_prompt, str) and raw_system_prompt.strip()
+        else str(_row_value(settings, "default_system_prompt") or "")
+    )
+    try:
+        # 使用线程池包裹同步 urllib 请求，防止慢响应阻塞整个事件循环
+        answer = await asyncio.to_thread(
+            chat_completion,
+            str(_row_value(settings, "base_url") or ""),
+            api_key,
+            str(_row_value(settings, "model") or ""),
+            system_prompt,
+            message,
+        )
+    except Exception as exc:
+        return JSONResponse({"error": _gacha_error_message(exc, api_key)}, status_code=500)
+    return {"ok": True, "answer": answer}
 
 
 # ─── 配方库 ───────────────────────────────────────────────────────────────────
@@ -1350,7 +1474,24 @@ def _row_value(row, key, default=""):
 
 def _llm_settings_row():
     with connect() as conn:
-        return conn.execute("SELECT * FROM copilot_llm_settings WHERE id=1").fetchone()
+        copilot_row = conn.execute("SELECT * FROM copilot_llm_settings WHERE id=1").fetchone()
+        global_row = conn.execute("SELECT * FROM llm_settings WHERE id=1").fetchone()
+    if copilot_row is None and global_row is None:
+        return None
+    if copilot_row is None:
+        return dict(global_row)
+    merged = dict(copilot_row)
+    # 当工坊 Copilot 尚未配置 api_key 或 base_url 时，自动回退继承全局 llm_settings 的对应配置
+    if global_row is not None and (
+        not str(merged.get("base_url") or "").strip()
+        or not str(merged.get("api_key") or "").strip()
+    ):
+        for field in ("base_url", "api_key", "model"):
+            if not str(merged.get(field) or "").strip():
+                fallback_val = str(_row_value(global_row, field) or "").strip()
+                if fallback_val:
+                    merged[field] = fallback_val
+    return merged
 
 
 def _copilot_enabled(row) -> bool:
@@ -1439,7 +1580,7 @@ def _save_llm_settings_payload(body: dict) -> dict:
             (base_url, model, api_key, prompt, enabled, timeout, retries),
         )
         row = conn.execute("SELECT * FROM copilot_llm_settings WHERE id=1").fetchone()
-    return _public_llm_settings(row)
+    return _public_llm_settings(_llm_settings_row() or row)
 
 
 @app.get("/api/copilot/settings")
@@ -1697,3 +1838,226 @@ def api_gacha_store_post(request_body: dict):
                 (key, str(value)),
             )
     return JSONResponse({"ok": True})
+
+
+def _encode_url_path(value: str) -> str:
+    """将相对路径按段进行 URL 编码，供图库静态地址拼接使用。"""
+    normalized = str(value or "").replace("\\", "/").lstrip("/")
+    return "/".join(quote(part) for part in normalized.split("/") if part)
+
+
+def _app_dist_dir() -> Path:
+    """返回新 React 统一前端构建产物目录路径。"""
+    return BASE_DIR / "static" / "app"
+
+
+def _check_db_ready() -> bool:
+    """探测 SQLite 数据库连接与基本查询是否可用。"""
+    try:
+        with connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def _safe_table_count(conn: sqlite3.Connection, table_name: str) -> int:
+    """按白名单表名统计行数，若老库缺少新表则安全降级为 0。"""
+    try:
+        row = conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()
+        return int(row[0]) if row else 0
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return 0
+        raise
+
+
+def _resolve_app_asset(dist_dir: Path, asset_path: str) -> Path | None:
+    """解析 /app 下的静态文件路径，拦截路径穿越、盘符及目录访问。"""
+    if not asset_path or "\x00" in asset_path:
+        return None
+    normalized = asset_path.replace("\\", "/")
+    if normalized.startswith("/"):
+        return None
+    parts = [part for part in normalized.split("/") if part]
+    if not parts or any(part in (".", "..") or ":" in part for part in parts):
+        return None
+    try:
+        root_resolved = dist_dir.resolve()
+        candidate = root_resolved.joinpath(*parts).resolve()
+        if not candidate.is_file():
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if candidate == root_resolved or root_resolved not in candidate.parents:
+        return None
+    return candidate
+
+
+def _render_app_not_built_html() -> str:
+    """生成桌面前端尚未构建时的友好中文 503 提示页。"""
+    return """<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>桌面统一前端尚未构建 - 夜之主衣柜</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #050816; color: #edf2ff; font-family: "Microsoft YaHei", system-ui, sans-serif; }
+    .card { max-width: 560px; width: 100%; padding: 28px 32px; border-radius: 20px; background: rgba(15, 23, 42, .88); border: 1px solid rgba(148, 163, 184, .2); box-shadow: 0 20px 50px rgba(0, 0, 0, .4); }
+    h1 { margin: 0 0 12px; font-size: 22px; color: #d8b4fe; }
+    p { margin: 0 0 14px; line-height: 1.7; color: #cbd5e1; font-size: 14px; }
+    pre { margin: 0 0 18px; padding: 12px 14px; border-radius: 12px; background: #0b1120; border: 1px solid rgba(168, 85, 247, .35); color: #7dd3fc; font-family: ui-monospace, Consolas, monospace; font-size: 13px; overflow-x: auto; }
+    a { display: inline-block; padding: 9px 16px; border-radius: 10px; background: linear-gradient(135deg, #8b5cf6, #6d28d9); color: #fff; text-decoration: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <section class="card">
+    <h1>新版 React 统一前端尚未构建</h1>
+    <p>当前未检测到前端构建产物（<code>static/app/index.html</code>）。请在项目根目录执行以下命令完成构建后刷新页面：</p>
+    <pre>cd desktop &amp;&amp; npm run build</pre>
+    <a href="/">返回经典 Web 界面</a>
+  </section>
+</body>
+</html>"""
+
+
+@app.get("/api/health")
+def api_health():
+    """桌面端 Sidecar 探活与运行状态检查接口。"""
+    return JSONResponse(
+        {
+            "ok": True,
+            "status": "ok",
+            "version": app.version,
+            "db_ready": _check_db_ready(),
+            "started_at": _SERVER_STARTED_AT,
+            "uptime_seconds": max(0.0, time.monotonic() - _SERVER_STARTED_MONOTONIC),
+            "pid": os.getpid(),
+            "app_bundle_ready": (_app_dist_dir() / "index.html").is_file(),
+        }
+    )
+
+
+@app.get("/api/dashboard")
+def api_dashboard():
+    """返回首页总览所需的计数与最近记录（严格脱敏，不包含敏感路径或密钥）。"""
+    with connect() as conn:
+        counts = {
+            "tags": _safe_table_count(conn, "tags"),
+            "characters": _safe_table_count(conn, "characters"),
+            "recipes": _safe_table_count(conn, "recipes"),
+            "gallery": _safe_table_count(conn, "gallery_images"),
+            "workflows": _safe_table_count(conn, "workflows"),
+            "loras": _safe_table_count(conn, "lora_cards"),
+            "comfy_scripts": _safe_table_count(conn, "comfy_deploy_scripts"),
+        }
+        gallery_rows = conn.execute(
+            """
+            SELECT id, title, path, created_at
+            FROM gallery_images
+            ORDER BY created_at DESC, id DESC
+            LIMIT 8
+            """
+        ).fetchall()
+        recipe_rows = conn.execute(
+            """
+            SELECT id, name, type, updated_at
+            FROM recipes
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 8
+            """
+        ).fetchall()
+        # 角色表没有分类列；保留接口字段，但不从备注等私密内容推断分类。
+        character_rows = conn.execute(
+            """
+            SELECT id, name, '' AS category, updated_at
+            FROM characters
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 8
+            """
+        ).fetchall()
+        try:
+            job_rows = conn.execute(
+                """
+                SELECT id, script_id, action, status, created_at
+                FROM comfy_deploy_jobs
+                ORDER BY created_at DESC, id DESC
+                LIMIT 8
+                """
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                job_rows = []
+            else:
+                raise
+
+    recent_gallery = []
+    for row in gallery_rows:
+        path = (row["path"] or "").replace("\\", "/")
+        # 图库路径正常为相对路径；异常旧记录不向桌面端暴露绝对路径或生成越界地址。
+        if path.startswith("/") or any(part in (".", "..") or ":" in part or "\x00" in part for part in path.split("/")):
+            path = ""
+        recent_gallery.append({
+            "id": row["id"],
+            "title": row["title"] or "",
+            "path": path,
+            "url": f"/gallery-files/{_encode_url_path(path)}" if path else "",
+            "created_at": row["created_at"] or "",
+        })
+    recent_recipes = [
+        {
+            "id": row["id"],
+            "name": row["name"] or "",
+            "category": row["type"] or "",
+            "updated_at": row["updated_at"] or "",
+        }
+        for row in recipe_rows
+    ]
+    recent_jobs = [
+        {
+            "id": row["id"],
+            "script_id": row["script_id"],
+            "action": row["action"] or "",
+            "status": row["status"] or "",
+            "created_at": row["created_at"] or "",
+        }
+        for row in job_rows
+    ]
+    return JSONResponse(
+        {
+            "version": app.version,
+            "counts": counts,
+            "stats": {("images" if key == "gallery" else key): value for key, value in counts.items()},
+            "recent_gallery": recent_gallery,
+            "recent_images": recent_gallery,
+            "recent_characters": [dict(row) for row in character_rows],
+            "recent_recipes": recent_recipes,
+            "recent_jobs": recent_jobs,
+        }
+    )
+
+
+@app.get("/assets/{asset_path:path}")
+def serve_desktop_app_asset(asset_path: str):
+    """兼容从 GET / 或 /app 访问新版前端时对 ./assets/* 静态资源的请求。"""
+    assets_dir = _app_dist_dir() / "assets"
+    asset_file = _resolve_app_asset(assets_dir, asset_path)
+    if asset_file is None:
+        return JSONResponse({"detail": "静态资源不存在"}, status_code=404)
+    return FileResponse(asset_file)
+
+
+@app.get("/app")
+@app.get("/app/{asset_path:path}")
+def serve_desktop_app(asset_path: str = ""):
+    """托管 React 统一前端构建产物，并支持 SPA 路由回退与未构建 503 中文提示。"""
+    dist_dir = _app_dist_dir()
+    index_file = dist_dir / "index.html"
+    if not index_file.is_file():
+        return HTMLResponse(_render_app_not_built_html(), status_code=503)
+
+    asset_file = _resolve_app_asset(dist_dir, asset_path)
+    if asset_file is not None:
+        return FileResponse(asset_file)
+    return FileResponse(index_file, headers={"Cache-Control": "no-cache"})

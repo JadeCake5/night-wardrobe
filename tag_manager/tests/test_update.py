@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -23,7 +24,7 @@ from tag_manager.update_service import (
 REMOTE_README = """# night-wardrobe
 
 一些说明文字
-当前版本：**v1.27.2**
+当前版本：**v1.28.0**
 其他内容
 """
 
@@ -46,7 +47,7 @@ def fake_download(zip_path: Path):
 
 class VersionParseTests(unittest.TestCase):
     def test从README解析远程版本(self) -> None:
-        self.assertEqual("1.27.2", parse_remote_version(REMOTE_README))
+        self.assertEqual("1.28.0", parse_remote_version(REMOTE_README))
 
     def test解析容忍v前缀与空白(self) -> None:
         text = "当前版本：** v2.0.0 **\n"
@@ -60,24 +61,33 @@ class VersionParseTests(unittest.TestCase):
 
 class VersionCompareTests(unittest.TestCase):
     def test落后返回负一(self) -> None:
-        self.assertEqual(-1, compare_versions("1.24.14", "1.27.2"))
+        self.assertEqual(-1, compare_versions("1.24.14", "1.28.0"))
 
     def test相等返回零(self) -> None:
         self.assertEqual(0, compare_versions("1.24.14", "1.24.14"))
 
     def test领先返回正一(self) -> None:
-        self.assertEqual(1, compare_versions("1.27.2", "1.24.14"))
+        self.assertEqual(1, compare_versions("1.28.0", "1.24.14"))
 
     def test跨位比较(self) -> None:
         self.assertEqual(-1, compare_versions("1.9.0", "2.0.0"))
         self.assertEqual(1, compare_versions("1.24.10", "1.24.9"))
 
     def test格式非法视为相等(self) -> None:
-        self.assertEqual(0, compare_versions("", "1.27.2"))
-        self.assertEqual(0, compare_versions("abc", "1.27.2"))
+        self.assertEqual(0, compare_versions("", "1.28.0"))
+        self.assertEqual(0, compare_versions("abc", "1.28.0"))
 
 
 class PathGuardTests(unittest.TestCase):
+    def test桌面缓存按路径段保护且忽略大小写(self) -> None:
+        for folder in ("node_modules", "release", "dist-electron", ".vite"):
+            for raw in (f"desktop/{folder}", f"desktop/{folder}/文件.js", f"DESKTOP/{folder.upper()}/文件.js"):
+                with self.subTest(raw=raw):
+                    self.assertTrue(_is_protected(Path(raw)))
+            self.assertFalse(_is_protected(Path(f"desktop/{folder}-source/文件.js")))
+        for raw in ("desktop/package.json", "desktop/renderer/src/main.tsx", "static/app/index.html", "static/app/assets/main.js", "desktop/resources/icons/icon.ico", "desktop/resources/icons/tray-idle.png", "static/favicon.svg", "static/app/favicon.svg"):
+            self.assertFalse(_is_protected(Path(raw)))
+
     def test黑名单路径全部受保护(self) -> None:
         for raw in (
             "tag_wardrobe.sqlite3",
@@ -116,12 +126,12 @@ class CheckUpdateTests(unittest.TestCase):
         )
         result = service.check()
         self.assertEqual("behind", result["status"])
-        self.assertEqual("1.27.2", result["remote_version"])
+        self.assertEqual("1.28.0", result["remote_version"])
         self.assertIn("1.24.14", result["current_version"])
 
     def test已是最新版本(self) -> None:
         service = GithubUpdateService(
-            current_version="1.27.2",
+            current_version="1.28.0",
             fetch_text=lambda url, timeout: REMOTE_README,
         )
         result = service.check()
@@ -129,7 +139,7 @@ class CheckUpdateTests(unittest.TestCase):
 
     def test本地领先远程(self) -> None:
         service = GithubUpdateService(
-            current_version="1.28.0",
+            current_version="1.29.0",
             fetch_text=lambda url, timeout: REMOTE_README,
         )
         result = service.check()
@@ -147,6 +157,27 @@ class CheckUpdateTests(unittest.TestCase):
 
 
 class ApplyUpdateTests(unittest.TestCase):
+    def test更新保留桌面缓存同时覆盖前端构建(self) -> None:
+        files = {"static/app/index.html": "新版页面", "static/app/assets/main.js": "新版脚本"}
+        protected = []
+        for folder in ("node_modules", "release", "dist-electron", ".vite"):
+            relative = f"desktop/{folder}/本地产物.txt"
+            local = self.base_dir / relative
+            local.parent.mkdir(parents=True)
+            local.write_text("本地保留", encoding="utf-8")
+            protected.append(local)
+            files[relative.upper()] = "不得覆盖"
+        target = self.base_dir / "static/app/index.html"
+        target.parent.mkdir(parents=True)
+        target.write_text("旧版页面", encoding="utf-8")
+        build_update_zip(self.zip_path, files)
+        result = self._service().apply()
+        self.assertEqual(2, result["updated_count"])
+        self.assertEqual("新版页面", target.read_text(encoding="utf-8"))
+        self.assertEqual("新版脚本", (self.base_dir / "static/app/assets/main.js").read_text(encoding="utf-8"))
+        for local in protected:
+            self.assertEqual("本地保留", local.read_text(encoding="utf-8"))
+
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
@@ -304,7 +335,7 @@ class UpdateRouteTests(unittest.TestCase):
         self.assertEqual(200, response.status_code)
         data = response.json()
         self.assertEqual("behind", data["status"])
-        self.assertEqual("1.27.2", data["remote_version"])
+        self.assertEqual("1.28.0", data["remote_version"])
         self.assertEqual("1.24.14", data["current_version"])
 
     def test更新接口成功返回文件摘要(self) -> None:
@@ -375,6 +406,36 @@ class UpdateRouteTests(unittest.TestCase):
         self.assertIn("sessionStorage.getItem('update_checked_once')", base_html)
         self.assertIn('id="sys-update-toast"', base_html)
         self.assertIn('class="update-toast-progress"', base_html)
+
+    def test更新接口互斥锁拦截并发且成功后清空检查缓存(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            base_dir = root / "install"
+            base_dir.mkdir()
+            (base_dir / "app.py").write_text("旧", encoding="utf-8")
+            zip_path = build_update_zip(root / "u.zip", {"app.py": "新"})
+            service = GithubUpdateService(
+                base_dir=base_dir,
+                current_version="1.24.14",
+                fetch_text=lambda url, timeout: REMOTE_README,
+                download_zip=fake_download(zip_path),
+            )
+            update_routes._update_cache = {"result": {"status": "behind"}, "timestamp": 9999999999.0}
+
+            # 模拟锁已被占用时非阻塞返回 409
+            self.assertTrue(update_routes._update_apply_lock.acquire(blocking=False))
+            try:
+                busy_resp = self.client.post("/api/update/apply")
+                self.assertEqual(409, busy_resp.status_code)
+                self.assertEqual("update_in_progress", busy_resp.json()["error"]["code"])
+            finally:
+                update_routes._update_apply_lock.release()
+
+            with patch.object(update_routes, "_build_service", return_value=service):
+                ok_resp = self.client.post("/api/update/apply")
+            self.assertEqual(200, ok_resp.status_code)
+            self.assertIsNone(update_routes._update_cache["result"])
+            self.assertEqual(0.0, update_routes._update_cache["timestamp"])
 
 if __name__ == "__main__":
     unittest.main()

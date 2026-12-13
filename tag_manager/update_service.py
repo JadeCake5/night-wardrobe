@@ -17,7 +17,9 @@ README_RAW_URL = "https://raw.githubusercontent.com/JadeCake5/night-wardrobe/mas
 ZIP_DOWNLOAD_URL = "https://codeload.github.com/JadeCake5/night-wardrobe/zip/refs/heads/master"
 CHECK_TIMEOUT_SECONDS = 15
 DOWNLOAD_TIMEOUT_SECONDS = 30
-# 数据黑名单：这些路径绝不从更新包覆盖，用户数据与运行时产物一律保留
+# 数据与构建缓存黑名单：支持顶层名称或 "/" 分隔的子路径前缀（大小写不敏感），
+# 这些路径绝不从更新包覆盖，用户数据、运行时产物与桌面本地依赖一律保留；
+# static/app 不在黑名单中，允许更新包内的前端构建产物正常覆盖同步。
 PROTECTED_ENTRIES = (
     "tag_wardrobe.sqlite3",
     "gallery",
@@ -29,6 +31,17 @@ PROTECTED_ENTRIES = (
     ".venv",
     "__pycache__",
     "video_decrypt",
+    "comfy_deploy",
+    "comfy_deploy_config.json",
+    "desktop/node_modules",
+    "desktop/release",
+    "desktop/dist-electron",
+    "desktop/.vite",
+)
+
+_PROTECTED_PREFIXES = tuple(
+    tuple(part.casefold() for part in entry.split("/") if part)
+    for entry in PROTECTED_ENTRIES
 )
 
 FetchText = Callable[[str, int], str]
@@ -134,10 +147,14 @@ def download_zip_file(url: str, dest_path: Path, timeout: int) -> Path:
 
 
 def _is_protected(relative: Path) -> bool:
-    parts = relative.parts
+    parts = tuple(part.casefold() for part in relative.parts)
     if not parts:
         return True
-    return parts[0] in PROTECTED_ENTRIES
+    # Windows 文件名不区分大小写，按路径段前缀匹配，避免大小写变体覆盖本地数据或桌面构建缓存。
+    return any(
+        len(parts) >= len(prefix) and parts[: len(prefix)] == prefix
+        for prefix in _PROTECTED_PREFIXES
+    )
 
 
 def _safe_target(root: Path, relative: Path) -> Path | None:

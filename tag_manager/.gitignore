@@ -11,6 +11,13 @@ venv/
 env/
 frontend/copilot/node_modules/
 
+# Electron 桌面端构建产物与日志
+desktop/node_modules/
+desktop/dist-electron/
+desktop/release/
+desktop/.vite/
+desktop/*.log
+
 # 本地运行数据
 *.log
 *.stackdump
@@ -23,6 +30,7 @@ workflows/
 video_decrypt/
 manga/
 manga_downloads/
+comfy_deploy/
 /docs/
 .folder-trash/
 
@@ -31,6 +39,7 @@ manga_downloads/
 .env.*
 config.ini
 manga_config.json
+comfy_deploy_config.json
 *.key
 *.pem
 *.p12

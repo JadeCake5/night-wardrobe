@@ -746,10 +746,11 @@ class LlmSettingsEmbedTests(unittest.TestCase):
 
     def testOpenAPI版本与v1操作数(self) -> None:
         schema = app_module.app.openapi()
-        self.assertEqual("1.27.2", app_module.app.version)
-        self.assertEqual("1.27.2", schema["info"]["version"])
+        self.assertEqual("1.28.0", app_module.app.version)
+        self.assertEqual("1.28.0", schema["info"]["version"])
         count = sum(len(v) for key, v in schema["paths"].items() if key.startswith("/api/v1"))
-        self.assertEqual(20, count)
+        self.assertEqual(21, count)
+        self.assertIn("post", schema["paths"]["/api/v1/tag-library/import-magic-book"])
 
     def test保存后可重定向回工坊(self) -> None:
         response = self.client.post(

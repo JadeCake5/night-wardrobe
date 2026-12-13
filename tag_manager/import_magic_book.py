@@ -86,11 +86,14 @@ def import_magic_book(path: Path = MAGIC_BOOK_PATH) -> dict[str, int]:
     init_db()
     wb = load_workbook(path, data_only=True, read_only=True)
     result: dict[str, int] = {}
-    for ws in wb.worksheets:
-        if ws.title == "tag组合":
-            result[ws.title] = import_tag_groups(ws)
-        elif ws.title in CATEGORY_BY_SHEET:
-            result[ws.title] = import_sheet_pairs(ws, CATEGORY_BY_SHEET[ws.title])
+    try:
+        for ws in wb.worksheets:
+            if ws.title == "tag组合":
+                result[ws.title] = import_tag_groups(ws)
+            elif ws.title in CATEGORY_BY_SHEET:
+                result[ws.title] = import_sheet_pairs(ws, CATEGORY_BY_SHEET[ws.title])
+    finally:
+        wb.close()
     return result
 
 

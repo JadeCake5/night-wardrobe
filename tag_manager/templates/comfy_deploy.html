@@ -1,0 +1,3386 @@
+{% extends "base.html" %}
+{% block content %}
+{% macro deploy_url_help(placement, tip_id) -%}
+<span class="cd-help cd-help-{{ placement }}" data-cd-url-help="{{ placement }}">
+  <button type="button" class="cd-help-trigger" data-cd-url-help-trigger aria-label="查看部署访问地址详细说明" aria-describedby="{{ tip_id }}">?</button>
+  <div class="cd-help-card" id="{{ tip_id }}" role="tooltip" data-cd-url-help-card>
+    <div class="cd-help-card-head">
+      <span class="cd-help-badge" aria-hidden="true">?</span>
+      <strong>部署访问地址说明</strong>
+    </div>
+    <dl class="cd-help-list">
+      <div class="cd-help-item">
+        <dt>它是什么</dt>
+        <dd>Modal 部署后暴露的 ComfyUI Web UI 访问链接（对应脚本中的 <code>@modal.web_server</code> 入口，通常形如 <code>https://&lt;workspace&gt;--&lt;app&gt;-comfyui-ui.modal.run</code>）。</dd>
+      </div>
+      <div class="cd-help-item">
+        <dt>为什么初次登记可能为空</dt>
+        <dd>Modal CLI 的 <code>app list</code> 命令本身不返回 Web URL，首次登记外部脚本时不会自动拉取；只要在本页面执行一次「部署上线」或「强制重建镜像」，系统会自动从部署日志中识别并保存该地址。</dd>
+      </div>
+      <div class="cd-help-item">
+        <dt>如何手动获取</dt>
+        <dd>若应用此前已在终端部署，可复制当时 <code>modal deploy</code> 终端输出的 Web UI 链接，或前往 Modal 控制台（Dashboard → 对应 App → Web Endpoints）复制后粘贴到此处，再点击「保存地址」。</dd>
+      </div>
+      <div class="cd-help-item">
+        <dt>用途说明</dt>
+        <dd>① 点击「冷启动预热」时，系统会通过配置的本机代理分段重试访问该地址，提前拉起云端 GPU 容器直至返回 HTTP 200（随后按 <code>scaledown_window</code> 保活）；② 保存后会显示「打开页面 ↗」按钮，方便一键进入 ComfyUI。</dd>
+      </div>
+      <div class="cd-help-item is-warn">
+        <dt>注意事项</dt>
+        <dd>请填写 Web UI 地址，不要误填 POST 生成接口（如 <code>-generate</code>）；若修改了 App 名称或切换了 Modal Profile 导致地址变化，请重新部署自动刷新或手动更新。</dd>
+      </div>
+    </dl>
+  </div>
+</span>
+{%- endmacro %}
+<section class="cd-page" id="comfyDeployPage">
+  <!-- 顶部 Hero 区：左侧脚本选择器，右侧环境状态卡与停止计费 -->
+  <header class="cd-hero">
+    <div class="cd-hero-left">
+      <div class="cd-hero-title">
+        <span class="video-decrypt-eyebrow">MODAL CLOUD WORKBENCH</span>
+        <h1>ComfyApp 部署管理</h1>
+        <p class="page-hint">集中管理 Modal ComfyUI 部署脚本、可视化切卡与模型配置、实时查看部署与应用日志、管理云端 Volume 与代理环境。</p>
+      </div>
+
+      <div class="cd-script-bar">
+        <select class="cd-script-select" data-cd-script-select aria-label="选择当前部署脚本">
+          {% if scripts %}
+            {% for script in scripts %}
+            <option value="{{ script.id }}">{{ script.name }}{% if script.gpu_type %} ({{ script.gpu_type }}){% endif %}</option>
+            {% endfor %}
+          {% else %}
+            <option value="">暂无已登记脚本</option>
+          {% endif %}
+        </select>
+        <button type="button" class="cd-btn cd-btn-secondary" data-cd-open-discover>发现上级脚本</button>
+        <button type="button" class="cd-btn cd-btn-secondary" data-cd-open-register>登记已有脚本</button>
+        <button type="button" class="cd-btn" data-cd-open-create>从模板新建</button>
+        <button type="button" class="cd-btn cd-btn-ghost cd-btn-sm" data-cd-open-meta title="编辑脚本名称、备注或从台账移除">脚本信息</button>
+      </div>
+
+      <div class="cd-script-meta" data-cd-script-meta>
+        <code class="cd-script-path" data-cd-script-path>未选择脚本</code>
+        <span class="cd-pill" data-cd-script-kind hidden></span>
+        <span class="cd-pill" data-cd-script-newline hidden></span>
+        <a class="cd-pill is-accent" data-cd-script-url href="#" target="_blank" rel="noopener noreferrer" hidden>访问当前 ComfyUI ↗</a>
+      </div>
+    </div>
+
+    <aside class="runtime-card cd-env-card" data-cd-env-card>
+      <div class="cd-env-head">
+        <strong data-cd-env-title>正在探测 Modal 环境…</strong>
+        <button type="button" class="cd-btn cd-btn-ghost cd-btn-sm" data-cd-refresh-env title="重新检测本机 Modal CLI 与 Profile">刷新环境</button>
+      </div>
+      <div class="cd-env-meta">
+        <span data-cd-env-detail>正在检测 Modal CLI 版本与激活 Profile</span>
+        <code data-cd-env-bin title="Modal CLI 命中路径">—</code>
+      </div>
+      <div class="cd-env-pills">
+        <span class="cd-pill" data-cd-hero-profile>Profile：—</span>
+        <span class="cd-pill is-accent" data-cd-hero-app>App：—</span>
+        <span class="cd-pill" data-cd-hero-gpu>GPU：—</span>
+      </div>
+      <button type="button" class="cd-stop-billing-btn" data-cd-stop-billing disabled>
+        停止计费（modal app stop）
+      </button>
+    </aside>
+  </header>
+
+  <!-- 首次空台账引导 -->
+  <section class="cd-empty-banner" data-cd-empty-banner {% if scripts %}hidden{% endif %}>
+    <div>
+      <strong>尚未登记任何 ComfyApp 部署脚本</strong>
+      <p class="cd-muted" style="margin: 4px 0 0;">可一键扫描上级目录的部署脚本，或手动登记本地脚本路径，也可基于脱敏公开模板新建受管脚本。</p>
+    </div>
+    <div class="cd-row-actions">
+      <button type="button" class="cd-btn cd-btn-cyan" data-cd-open-discover>自动发现上级脚本</button>
+      <button type="button" class="cd-btn cd-btn-secondary" data-cd-open-register>登记已有脚本</button>
+      <button type="button" class="cd-btn" data-cd-open-create>从模板新建</button>
+    </div>
+  </section>
+
+  <!-- 四个子标签页导航 -->
+  <nav class="cd-tabs" role="tablist" aria-label="ComfyApp 工作台分区">
+    <button type="button" class="cd-tab is-active" role="tab" aria-selected="true" aria-controls="cdPanelConsole" data-cd-tab="console">
+      部署控制台
+    </button>
+    <button type="button" class="cd-tab" role="tab" aria-selected="false" aria-controls="cdPanelVisual" data-cd-tab="visual">
+      可视化配置 <span class="cd-tab-count" data-cd-tab-models-count>0</span>
+    </button>
+    <button type="button" class="cd-tab" role="tab" aria-selected="false" aria-controls="cdPanelSource" data-cd-tab="source">
+      源码与备份 <span class="cd-tab-count" data-cd-tab-backups-count>0</span>
+    </button>
+    <button type="button" class="cd-tab" role="tab" aria-selected="false" aria-controls="cdPanelVolume" data-cd-tab="volume">
+      Volume 与环境
+    </button>
+  </nav>
+
+  <!-- 标签 1：部署控制台 -->
+  <section class="cd-panel" id="cdPanelConsole" role="tabpanel" data-cd-panel="console">
+    <div class="panel-card cd-control-card">
+      <div class="cd-card-head">
+        <div>
+          <h2>部署与启停控制</h2>
+          <p>同一脚本互斥执行写/部署作业；部署成功后自动提取 *.modal.run 地址供一键冷启动预热。</p>
+        </div>
+        <span class="cd-pill" data-cd-script-busy-pill><i></i><span>空闲</span></span>
+      </div>
+
+      <div class="cd-action-row">
+        <button type="button" class="cd-btn" data-cd-action="deploy">部署应用</button>
+        <button type="button" class="cd-btn cd-btn-warn" data-cd-action="deploy_force" title="注入 MODAL_FORCE_BUILD=1 忽略镜像缓存强制重建">强制重建部署</button>
+        <button type="button" class="cd-btn cd-btn-cyan" data-cd-action="run_download">预下载模型</button>
+        <label class="cd-inline-check" data-cd-force-dl-wrap hidden>
+          <input type="checkbox" data-cd-force-dl>
+          <span>强制重下 (--force-download)</span>
+        </label>
+        <button type="button" class="cd-btn cd-btn-danger" data-cd-stop-billing>停止计费</button>
+        <button type="button" class="cd-btn cd-btn-secondary" data-cd-refresh-cloud>刷新云端状态</button>
+      </div>
+
+      <div class="cd-warmup-row">
+        <div class="cd-warmup-label">
+          <span>部署访问地址</span>
+          {{ deploy_url_help('console', 'cdUrlHelpTipConsole') }}
+        </div>
+        <input type="url" class="cd-mono" data-cd-warmup-url placeholder="例如 https://example.invalid（部署后自动识别）" aria-label="部署访问地址">
+        <button type="button" class="cd-btn cd-btn-cyan" data-cd-action="warmup">冷启动预热</button>
+        <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-save-url>保存地址</button>
+        <a class="cd-btn cd-btn-ghost cd-btn-sm" data-cd-open-url href="#" target="_blank" rel="noopener noreferrer" hidden>打开页面 ↗</a>
+        <span class="cd-muted" data-cd-scaledown-hint></span>
+      </div>
+    </div>
+
+    <!-- 云端状态卡片：Apps 与 Containers -->
+    <div class="cd-cloud-grid">
+      <div class="panel-card">
+        <div class="cd-card-head">
+          <div>
+            <h3>Modal 应用状态</h3>
+            <p data-cd-apps-subtitle>点击「刷新云端状态」获取最新应用列表</p>
+          </div>
+          <span class="cd-pill" data-cd-apps-count>0 项</span>
+        </div>
+        <div class="cd-table-wrap">
+          <table class="cd-table">
+            <thead>
+              <tr>
+                <th>应用名</th>
+                <th>状态</th>
+                <th>任务数</th>
+                <th>App ID</th>
+              </tr>
+            </thead>
+            <tbody data-cd-apps-body>
+              <tr><td colspan="4" class="cd-muted">尚未加载应用列表</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="cd-card-head">
+          <div>
+            <h3>运行中容器（计费监测）</h3>
+            <p data-cd-containers-subtitle>若存在活跃容器请用完及时点击「停止计费」</p>
+          </div>
+          <span class="cd-pill" data-cd-containers-count>0 运行中</span>
+        </div>
+        <div class="cd-table-wrap">
+          <table class="cd-table">
+            <thead>
+              <tr>
+                <th>容器 ID</th>
+                <th>所属应用</th>
+                <th>状态</th>
+                <th>启动时间</th>
+              </tr>
+            </thead>
+            <tbody data-cd-containers-body>
+              <tr><td colspan="4" class="cd-muted">尚未加载容器列表</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 实时终端日志窗 -->
+    <div class="panel-card cd-terminal-card">
+      <div class="cd-terminal-bar">
+        <div class="cd-terminal-title">
+          <strong data-cd-terminal-heading>实时日志终端</strong>
+          <span class="cd-pill" data-cd-stream-status><i></i><span>未连接</span></span>
+        </div>
+        <div class="cd-terminal-controls">
+          <button type="button" class="cd-btn cd-btn-cyan cd-btn-sm" data-cd-start-applogs>实时应用日志</button>
+          <button type="button" class="cd-btn cd-btn-warn cd-btn-sm" data-cd-stop-stream hidden>停止日志流</button>
+          <button type="button" class="cd-btn cd-btn-danger cd-btn-sm" data-cd-cancel-job hidden>中止作业</button>
+          <label class="cd-inline-check">
+            <input type="checkbox" data-cd-autoscroll checked>
+            <span>自动滚动</span>
+          </label>
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-scroll-bottom>滚至底部</button>
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-copy-logs>复制</button>
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-download-logs>下载</button>
+          <button type="button" class="cd-btn cd-btn-ghost cd-btn-sm" data-cd-clear-logs>清空</button>
+        </div>
+      </div>
+      <div class="cd-terminal-output" data-cd-log-output role="log" aria-live="polite">
+        <div class="cd-log-empty">选择作业查看输出，或点击「实时应用日志」订阅云端容器日志流。</div>
+      </div>
+    </div>
+
+    <!-- 最近作业历史 -->
+    <div class="panel-card">
+      <div class="cd-card-head">
+        <div>
+          <h3>最近作业历史</h3>
+          <p>支持查看历史磁盘日志回放与中止执行中的作业。</p>
+        </div>
+        <div class="cd-row-actions">
+          <div class="cd-chip-group">
+            <button type="button" class="cd-chip is-active" data-cd-jobs-scope="current">当前脚本</button>
+            <button type="button" class="cd-chip" data-cd-jobs-scope="all">全部作业</button>
+          </div>
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-refresh-jobs>刷新列表</button>
+        </div>
+      </div>
+      <div class="cd-table-wrap">
+        <table class="cd-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>动作</th>
+              <th>状态</th>
+              <th>命令 / 结果</th>
+              <th>创建时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody data-cd-jobs-body>
+            <tr><td colspan="6" class="cd-muted">暂无作业记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 标签 2：可视化配置 -->
+  <section class="cd-panel" id="cdPanelVisual" role="tabpanel" data-cd-panel="visual" hidden>
+    <!-- 乐观锁冲突提示横幅 -->
+    <div class="cd-conflict-banner" data-cd-visual-conflict role="alert" hidden>
+      <div>
+        <strong>检测到文件并发修改冲突（HTTP 409）</strong>
+        <p style="margin: 4px 0 0;" data-cd-visual-conflict-msg>脚本已在外部被修改，为防止覆盖最新内容已拦截写入。</p>
+      </div>
+      <button type="button" class="cd-btn cd-btn-warn cd-btn-sm" data-cd-reload-script>重新加载最新内容</button>
+    </div>
+
+    <!-- 解析警告提示 -->
+    <div class="cd-warning-list" data-cd-parse-warnings hidden></div>
+
+    <!-- 1. 快捷切卡区 -->
+    <div class="panel-card">
+      <div class="cd-card-head">
+        <div>
+          <h2>GPU 快捷切卡</h2>
+          <p data-cd-gpu-subtitle>基于 AST 原地替换 GPU_TYPE，完整保留手写注释与自定义编译逻辑。</p>
+        </div>
+        <div class="cd-row-actions">
+          <span class="cd-pill is-accent" data-cd-gpu-arch-pill>GPU 架构：—</span>
+          <select data-cd-gpu-select aria-label="下拉选择 GPU 型号" style="height: 32px; font-size: 12px;"></select>
+        </div>
+      </div>
+      <div class="cd-gpu-grid" data-cd-gpu-grid></div>
+    </div>
+
+    <!-- 2. 核心常量与参数区 -->
+    <div class="panel-card">
+      <div class="cd-card-head">
+        <div>
+          <h2>核心常量与运行参数</h2>
+          <p>仅修改脚本中已定义的常量或装饰器字面量，不会向原脚本强行插入无关变量。</p>
+        </div>
+        <div class="cd-row-actions" data-cd-volumes-summary></div>
+      </div>
+      <div class="cd-form-grid" data-cd-scalars-grid></div>
+    </div>
+
+    <!-- 3. 自定义节点列表 -->
+    <div class="panel-card">
+      <div class="cd-card-head">
+        <div>
+          <h2>自定义节点（custom_nodes）</h2>
+          <p data-cd-nodes-subtitle>按列表顺序安装 ComfyUI 自定义节点，支持搜索过滤、增删与调序。</p>
+        </div>
+        <span class="cd-pill" data-cd-nodes-count>0 个节点</span>
+      </div>
+      <div class="cd-node-add-row">
+        <input type="text" class="cd-mono" data-cd-node-new placeholder="输入自定义节点 Git 仓库地址或节点名称（例如 https://github.com/org/repo.git）">
+        <button type="button" class="cd-btn cd-btn-secondary" data-cd-node-add>添加节点</button>
+        <input type="search" data-cd-node-search placeholder="搜索过滤节点…" style="max-width: 220px;">
+      </div>
+      <div class="cd-node-list" data-cd-node-list></div>
+    </div>
+
+    <!-- 4. 模型清单管理 -->
+    <div class="panel-card">
+      <div class="cd-card-head">
+        <div>
+          <h2>模型清单管理</h2>
+          <p data-cd-models-subtitle>自动兼容双分组（base_model_configs / h3_model_configs）与单分组（model_configs）结构。</p>
+        </div>
+        <button type="button" class="cd-btn" data-cd-model-add>新增模型条目</button>
+      </div>
+
+      <div class="cd-filter-bar" data-cd-model-group-bar hidden></div>
+      <div class="cd-filter-bar">
+        <div class="cd-chip-group" data-cd-model-category-bar></div>
+        <input type="search" data-cd-model-search placeholder="按文件名 / 路径 / URL 搜索模型…" style="flex: 1 1 200px; max-width: 300px; margin-left: auto;">
+      </div>
+
+      <div class="cd-table-wrap">
+        <table class="cd-table">
+          <thead>
+            <tr>
+              <th data-cd-model-group-col>分组</th>
+              <th>分类</th>
+              <th>文件名</th>
+              <th>ComfyUI 目标路径</th>
+              <th>下载地址</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody data-cd-models-body>
+            <tr><td colspan="6" class="cd-muted">暂无模型条目</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 底部粘性动作条 -->
+    <div class="cd-visual-footer">
+      <div class="cd-row-actions">
+        <span class="cd-pill" data-cd-dirty-pill><i></i><span>已与磁盘同步</span></span>
+        <span class="cd-muted cd-mono" data-cd-hash-badge>Hash: —</span>
+      </div>
+      <div class="cd-row-actions">
+        <button type="button" class="cd-btn cd-btn-ghost" data-cd-visual-reset>放弃修改</button>
+        <button type="button" class="cd-btn cd-btn-secondary" data-cd-preview-diff>预览 Diff</button>
+        <button type="button" class="cd-btn" data-cd-save-visual>保存并自动备份</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 标签 3：源码与备份 -->
+  <section class="cd-panel" id="cdPanelSource" role="tabpanel" data-cd-panel="source" hidden>
+    <div class="cd-conflict-banner" data-cd-source-conflict role="alert" hidden>
+      <div>
+        <strong>检测到文件并发修改冲突（HTTP 409）</strong>
+        <p style="margin: 4px 0 0;" data-cd-source-conflict-msg>磁盘源码已被外部修改，请重新加载后再合并保存。</p>
+      </div>
+      <button type="button" class="cd-btn cd-btn-warn cd-btn-sm" data-cd-reload-script>重新加载最新源码</button>
+    </div>
+
+    <div class="cd-source-layout">
+      <div class="panel-card">
+        <div class="cd-card-head">
+          <div>
+            <h2>Python 脚本源码</h2>
+            <p data-cd-source-meta>写回前强制执行 ast.parse 语法校验，并自动留存原文件备份（UTF-8 无 BOM）。</p>
+          </div>
+          <div class="cd-row-actions">
+            <span class="cd-pill is-ok" data-cd-syntax-pill><i></i><span>语法正常</span></span>
+            <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-source-reload>刷新磁盘</button>
+            <button type="button" class="cd-btn cd-btn-sm" data-cd-save-source>保存源码并备份</button>
+          </div>
+        </div>
+        <p class="form-error" data-cd-source-error role="alert" style="margin-bottom: 10px;" hidden></p>
+        <div class="cd-code-wrap">
+          <div class="cd-line-gutter" data-cd-line-gutter aria-hidden="true">1</div>
+          <textarea class="cd-code-editor" data-cd-source-editor spellcheck="false" wrap="off" aria-label="Python 脚本源码编辑器"></textarea>
+        </div>
+      </div>
+
+      <aside class="panel-card">
+        <div class="cd-card-head">
+          <div>
+            <h3>历史备份与回滚</h3>
+            <p>每次保存或回滚前均自动备份当前版本。</p>
+          </div>
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-refresh-backups>刷新</button>
+        </div>
+        <div class="cd-backup-list" data-cd-backup-list>
+          <p class="cd-muted">暂无历史备份</p>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 标签 4：Volume 与环境 -->
+  <section class="cd-panel" id="cdPanelVolume" role="tabpanel" data-cd-panel="volume" hidden>
+    <!-- Volume 文件浏览器 -->
+    <div class="panel-card">
+      <div class="cd-card-head">
+        <div>
+          <h2>Modal Volume 模型缓存浏览器</h2>
+          <p>浏览云端 Volume 目录结构，支持本机路径直传（大文件不经浏览器内存）与小文件网页上传。</p>
+        </div>
+        <div class="cd-row-actions">
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-refresh-volumes>刷新 Volume 列表</button>
+        </div>
+      </div>
+
+      <div class="cd-vol-bar">
+        <select data-cd-volume-select aria-label="选择 Modal Volume" style="min-width: 200px;"></select>
+        <input type="text" class="cd-mono" data-cd-volume-custom placeholder="或手动输入 Volume 名称" style="width: 190px;">
+        <input type="text" class="cd-mono" data-cd-volume-path value="/" placeholder="远端目录路径（如 /models）" style="flex: 1 1 200px;">
+        <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-volume-up>上一级</button>
+        <button type="button" class="cd-btn cd-btn-cyan cd-btn-sm" data-cd-volume-browse>加载目录</button>
+      </div>
+
+      <div class="cd-breadcrumbs" data-cd-volume-breadcrumbs></div>
+
+      <div class="cd-table-wrap">
+        <table class="cd-table">
+          <thead>
+            <tr>
+              <th>名称 / 路径</th>
+              <th>类型</th>
+              <th>大小</th>
+              <th>修改时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody data-cd-volume-files-body>
+            <tr><td colspan="5" class="cd-muted">选择 Volume 并点击「加载目录」浏览云端缓存文件</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Volume 上传双模式 -->
+      <div class="cd-vol-upload-grid">
+        <form class="cd-subcard" data-cd-vol-put-form>
+          <h3>本地路径直传（推荐大文件）</h3>
+          <label class="cd-field">
+            <span>本机文件或目录路径</span>
+            <input type="text" class="cd-mono" data-cd-vol-local-path placeholder="例如 D:\models\example.safetensors" required>
+          </label>
+          <label class="cd-field">
+            <span>目标 Volume 路径</span>
+            <input type="text" class="cd-mono" data-cd-vol-put-remote value="/" placeholder="例如 /models/loras/">
+          </label>
+          <div class="cd-row-actions" style="justify-content: space-between;">
+            <label class="cd-inline-check">
+              <input type="checkbox" data-cd-vol-put-force checked>
+              <span>覆盖已有 (--force)</span>
+            </label>
+            <button type="submit" class="cd-btn cd-btn-sm">执行 volume put</button>
+          </div>
+        </form>
+
+        <form class="cd-subcard" data-cd-vol-upload-form>
+          <h3>浏览器文件上传（适合中小文件）</h3>
+          <label class="cd-field">
+            <span>选择本地文件</span>
+            <input type="file" data-cd-vol-upload-file required>
+          </label>
+          <label class="cd-field">
+            <span>目标 Volume 路径</span>
+            <input type="text" class="cd-mono" data-cd-vol-upload-remote value="/" placeholder="例如 /models/loras/">
+          </label>
+          <div class="upload-progress" data-cd-vol-upload-progress hidden>
+            <div class="upload-progress-track"><span data-cd-vol-upload-bar></span></div>
+            <span data-cd-vol-upload-text>0%</span>
+          </div>
+          <div class="cd-row-actions" style="justify-content: space-between;">
+            <label class="cd-inline-check">
+              <input type="checkbox" data-cd-vol-upload-force checked>
+              <span>覆盖已有 (--force)</span>
+            </label>
+            <button type="submit" class="cd-btn cd-btn-cyan cd-btn-sm">上传到 Volume</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 环境配置与 Profile 切换 -->
+    <div class="cd-env-grid">
+      <form class="panel-card" data-cd-config-form>
+        <div class="cd-card-head">
+          <div>
+            <h3>本地代理与 Modal CLI 配置</h3>
+            <p>配置持久化在 comfy_deploy_config.json（受更新保护，不入代码仓库）。</p>
+          </div>
+          <button type="submit" class="cd-btn cd-btn-sm">保存配置</button>
+        </div>
+        <div class="cd-form-grid">
+          <label class="cd-field">
+            <span>Modal CLI 路径 <small>留空自动按 PATH 探测</small></span>
+            <input type="text" class="cd-mono" data-cd-cfg-modal-bin placeholder="留空自动探测系统 modal.EXE">
+          </label>
+          <label class="cd-field">
+            <span>HTTP / HTTPS 代理 <small>首次默认继承漫画下载代理</small></span>
+            <input type="text" class="cd-mono" data-cd-cfg-proxy placeholder="例如 http://127.0.0.1:10809，留空直连">
+          </label>
+          <label class="cd-field">
+            <span>预热单次超时（秒） <small>5 – 300</small></span>
+            <input type="number" min="5" max="300" data-cd-cfg-timeout>
+          </label>
+          <label class="cd-field">
+            <span>预热最大重试次数 <small>1 – 30</small></span>
+            <input type="number" min="1" max="30" data-cd-cfg-retries>
+          </label>
+          <label class="cd-field">
+            <span>单脚本最大备份数 <small>1 – 200</small></span>
+            <input type="number" min="1" max="200" data-cd-cfg-backups>
+          </label>
+        </div>
+        <div class="cd-row-actions" style="margin-top: 14px;">
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-refresh-env>保存后重检环境</button>
+          <span class="cd-muted" data-cd-cfg-resolved></span>
+        </div>
+      </form>
+
+      <div class="panel-card">
+        <div class="cd-card-head">
+          <div>
+            <h3>Modal Workspace / Profile</h3>
+            <p>查看本机已登录账号配置并一键切换激活 Profile。</p>
+          </div>
+          <button type="button" class="cd-btn cd-btn-secondary cd-btn-sm" data-cd-refresh-profiles>刷新</button>
+        </div>
+        <div class="cd-profile-list" data-cd-profile-list>
+          <p class="cd-muted">尚未加载 Profile 列表</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 弹窗 1：登记已有脚本 -->
+  <dialog class="folder-dialog" data-cd-register-dialog aria-label="登记已有部署脚本">
+    <form data-cd-register-form>
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow">EXTERNAL MOUNT</span>
+          <h2>登记已有部署脚本</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <p class="folder-dialog-hint">仅在本地台账登记文件路径，不会移动或强行改写原脚本文件。</p>
+      <label class="folder-dialog-field">
+        <span>本地 .py 脚本绝对路径</span>
+        <input type="text" class="cd-mono" data-cd-reg-path placeholder="例如 D:\path\to\comfyapp.py" required>
+      </label>
+      <label class="folder-dialog-field">
+        <span>显示名称（可选，留空自动取 App 名或文件名）</span>
+        <input type="text" data-cd-reg-name placeholder="如 主力生产脚本">
+      </label>
+      <label class="folder-dialog-field">
+        <span>备注（可选）</span>
+        <input type="text" data-cd-reg-notes placeholder="用途说明">
+      </label>
+      <p class="form-error" data-cd-reg-error role="alert" hidden></p>
+      <div class="folder-dialog-actions">
+        <button type="button" class="btn-sm" data-cd-dialog-close>取消</button>
+        <button type="submit" class="cd-btn cd-btn-sm">确认登记</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 2：从公开模板新建脚本 -->
+  <dialog class="folder-dialog" data-cd-create-dialog aria-label="从模板新建部署脚本">
+    <form data-cd-create-form>
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow">MANAGED TEMPLATE</span>
+          <h2>从脱敏公开模板新建</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <p class="folder-dialog-hint">新建脚本保存在受更新保护的本地 comfy_deploy/scripts/ 目录，不含任何私仓地址或密钥。</p>
+      <div class="cd-form-grid">
+        <label class="folder-dialog-field">
+          <span>显示名称</span>
+          <input type="text" data-cd-create-name placeholder="我的 ComfyUI 部署" required>
+        </label>
+        <label class="folder-dialog-field">
+          <span>文件名 (.py)</span>
+          <input type="text" class="cd-mono" data-cd-create-filename placeholder="my_comfyapp.py">
+        </label>
+        <label class="folder-dialog-field">
+          <span>Modal App 名称</span>
+          <input type="text" class="cd-mono" data-cd-create-app value="my-comfyui-app" required>
+        </label>
+        <label class="folder-dialog-field">
+          <span>模型缓存 Volume 名</span>
+          <input type="text" class="cd-mono" data-cd-create-volume value="my-comfyui-model-cache" required>
+        </label>
+        <label class="folder-dialog-field">
+          <span>默认 GPU 型号</span>
+          <select data-cd-create-gpu>
+            <option value="L4" selected>L4</option>
+            <option value="T4">T4</option>
+            <option value="A10G">A10G</option>
+            <option value="L40S">L40S</option>
+            <option value="A100-40GB">A100-40GB</option>
+            <option value="A100-80GB">A100-80GB</option>
+            <option value="H100">H100</option>
+            <option value="H200">H200</option>
+          </select>
+        </label>
+        <label class="folder-dialog-field">
+          <span>保活窗口 (秒)</span>
+          <input type="number" min="10" max="7200" data-cd-create-scaledown value="300">
+        </label>
+        <label class="folder-dialog-field">
+          <span>容器超时 (秒)</span>
+          <input type="number" min="60" max="86400" data-cd-create-timeout value="3600">
+        </label>
+        <label class="folder-dialog-field">
+          <span>备注（可选）</span>
+          <input type="text" data-cd-create-notes placeholder="用途说明">
+        </label>
+      </div>
+      <p class="form-error" data-cd-create-error role="alert" hidden></p>
+      <div class="folder-dialog-actions">
+        <button type="button" class="btn-sm" data-cd-dialog-close>取消</button>
+        <button type="submit" class="cd-btn cd-btn-sm">创建并登记</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 3：自动发现上级目录脚本 -->
+  <dialog class="folder-dialog cd-dialog-wide" data-cd-discover-dialog aria-label="自动发现上级目录脚本">
+    <div class="folder-dialog-body">
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow">AUTO DISCOVER</span>
+          <h2>发现上级目录候选脚本</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <p class="folder-dialog-hint">只读扫描上级目录中包含 modal.App 或 modal.Volume 的脚本，点击「一键登记」即可纳入管理，不会主动修改原文件。</p>
+      <div class="cd-candidate-list" data-cd-candidate-list>
+        <p class="cd-muted">正在扫描…</p>
+      </div>
+      <div class="folder-dialog-actions">
+        <button type="button" class="btn-sm" data-cd-dialog-close>关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 4：脚本元信息编辑与台账移除 -->
+  <dialog class="folder-dialog cd-meta-dialog" data-cd-meta-dialog aria-label="脚本信息与台账管理">
+    <form data-cd-meta-form>
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow">SCRIPT LEDGER</span>
+          <h2>脚本台账信息</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <label class="folder-dialog-field">
+        <span>显示名称</span>
+        <input type="text" data-cd-meta-name required>
+      </label>
+      <div class="folder-dialog-field cd-dialog-field">
+        <div class="cd-field-label-row">
+          <span>最近部署访问地址（用于预热）</span>
+          {{ deploy_url_help('dialog', 'cdUrlHelpTipDialog') }}
+        </div>
+        <input type="url" class="cd-mono" data-cd-meta-url placeholder="https://example.invalid" aria-label="最近部署访问地址（用于预热）">
+      </div>
+      <label class="folder-dialog-field">
+        <span>备注</span>
+        <input type="text" data-cd-meta-notes>
+      </label>
+      <p class="form-error" data-cd-meta-error role="alert" hidden></p>
+      <div class="folder-dialog-actions" style="justify-content: space-between;">
+        <button type="button" class="btn-danger" data-cd-remove-script>仅从台账移除</button>
+        <div class="cd-row-actions">
+          <button type="button" class="btn-sm" data-cd-dialog-close>取消</button>
+          <button type="submit" class="cd-btn cd-btn-sm">保存信息</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 5：新增 / 编辑模型条目 -->
+  <dialog class="folder-dialog" data-cd-model-dialog aria-label="编辑模型条目">
+    <form data-cd-model-form>
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow">MODEL ENTRY</span>
+          <h2 data-cd-model-dialog-title>新增模型条目</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <label class="folder-dialog-field" data-cd-model-group-field>
+        <span>目标模型分组</span>
+        <select data-cd-model-group></select>
+      </label>
+      <label class="folder-dialog-field">
+        <span>文件名（filename）</span>
+        <input type="text" class="cd-mono" data-cd-model-filename placeholder="例如 model.safetensors" required>
+      </label>
+      <label class="folder-dialog-field">
+        <span>ComfyUI 目标路径（path）</span>
+        <input type="text" class="cd-mono" data-cd-model-path placeholder="例如 models/checkpoints/model.safetensors" required>
+      </label>
+      <div class="cd-chip-group" data-cd-model-path-presets>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/checkpoints/">checkpoints</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/diffusion_models/">diffusion_models</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/text_encoders/">text_encoders</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/vae/">vae</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/loras/">loras</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/clip_vision/">clip_vision</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/controlnet/">controlnet</button>
+        <button type="button" class="cd-chip" data-cd-path-prefix="models/upscale_models/">upscale_models</button>
+      </div>
+      <label class="folder-dialog-field">
+        <span>下载链接（url，手动放 Volume 可留空）</span>
+        <input type="text" class="cd-mono" data-cd-model-url placeholder="https://example.com/model.safetensors">
+      </label>
+      <label class="cd-inline-check">
+        <input type="checkbox" data-cd-model-url-none>
+        <span>URL 留空时序列化为 Python 的 None（默认为空字符串 ""）</span>
+      </label>
+      <p class="form-error" data-cd-model-error role="alert" hidden></p>
+      <div class="folder-dialog-actions">
+        <button type="button" class="btn-sm" data-cd-dialog-close>取消</button>
+        <button type="submit" class="cd-btn cd-btn-sm">确定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 6：Diff 差异对比视图 -->
+  <dialog class="folder-dialog cd-dialog-wide" data-cd-diff-dialog aria-label="代码差异预览">
+    <div class="folder-dialog-body">
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow">UNIFIED DIFF</span>
+          <h2 data-cd-diff-title>变更差异预览</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <div class="cd-diff-stats">
+        <span class="cd-diff-add-stat" data-cd-diff-added>+0 行</span>
+        <span class="cd-diff-del-stat" data-cd-diff-removed>-0 行</span>
+        <span class="cd-muted" data-cd-diff-subtitle></span>
+      </div>
+      <div class="cd-diff-viewer" data-cd-diff-viewer></div>
+      <div class="folder-dialog-actions">
+        <button type="button" class="btn-sm" data-cd-copy-diff>复制 Diff</button>
+        <button type="button" class="btn-sm" data-cd-dialog-close>关闭</button>
+        <button type="button" class="cd-btn cd-btn-sm" data-cd-diff-confirm hidden>确认执行</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 7：通用高危操作二次确认 -->
+  <dialog class="folder-dialog" data-cd-confirm-dialog aria-label="确认操作">
+    <div class="folder-dialog-body">
+      <div class="folder-dialog-header">
+        <div>
+          <span class="folder-dialog-eyebrow danger" data-cd-confirm-eyebrow>请二次确认</span>
+          <h2 data-cd-confirm-title>确认执行操作</h2>
+        </div>
+        <button type="button" class="folder-dialog-close" data-cd-dialog-close aria-label="关闭">×</button>
+      </div>
+      <p class="folder-dialog-hint" data-cd-confirm-message></p>
+      <p class="folder-move-preview cd-mono" data-cd-confirm-preview hidden></p>
+      <div class="folder-dialog-actions">
+        <button type="button" class="btn-sm" data-cd-dialog-close>取消</button>
+        <button type="button" class="btn-danger" data-cd-confirm-ok>确认执行</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div data-cd-bootstrap hidden>{{ {"scripts": scripts, "config": config} | tojson }}</div>
+</section>
+
+<script>
+(() => {
+  if (typeof window.__wardrobePageCleanup === 'function') window.__wardrobePageCleanup();
+
+  const root = document.getElementById('comfyDeployPage');
+  if (!root) return;
+
+  const q = sel => root.querySelector(sel);
+  const qa = sel => [...root.querySelectorAll(sel)];
+
+  // 读取服务端注入的初始脚本列表与环境配置
+  let bootstrap = { scripts: [], config: {} };
+  try {
+    const raw = q('[data-cd-bootstrap]');
+    if (raw) bootstrap = JSON.parse(raw.textContent || '{}');
+  } catch (_) {}
+
+  // 核心标量字段渲染元数据（严格对齐后端 comfy_deploy_parser.py）
+  const SCALAR_FIELDS = [
+    { key: 'app_name', label: 'Modal App 名称', type: 'text', placeholder: 'my-comfyui-app' },
+    { key: 'volume_name', label: '主模型缓存 Volume', type: 'text', placeholder: 'hf-hub-cache' },
+    { key: 'scaledown_window_seconds', label: '缩容保活窗口 (秒)', type: 'number', min: 1 },
+    { key: 'timeout_seconds', label: '容器执行超时 (秒)', type: 'number', min: 1 },
+    { key: 'comfyui_port', label: 'ComfyUI 端口', type: 'number', min: 1, max: 65535 },
+    { key: 'sage_version', label: 'SageAttention 版本', type: 'text' },
+    { key: 'comfyui_commit', label: 'ComfyUI Commit', type: 'text' },
+    { key: 'kjnodes_commit', label: 'KJNodes Commit', type: 'text' },
+    { key: 'krea2edit_commit', label: 'Krea2Edit Commit', type: 'text' },
+    { key: 'encrypt_video_node_url', label: '视频加密节点地址', type: 'text' },
+  ];
+
+  // 与后端 MODEL_CATEGORY_RULES 保持一致的前端即时分类
+  const MODEL_CAT_RULES = [
+    [['models/checkpoints/', 'checkpoints/'], 'checkpoints', '主模型 (checkpoints)'],
+    [['models/diffusion_models/', 'diffusion_models/', 'models/unet/', 'unet/'], 'diffusion_models', '扩散模型 (diffusion_models)'],
+    [['models/text_encoders/', 'text_encoders/', 'models/clip/', 'clip/'], 'text_encoders', '文本编码器 (text_encoders)'],
+    [['models/vae/', 'vae/'], 'vae', 'VAE (vae)'],
+    [['models/loras/', 'loras/'], 'loras', 'LoRA (loras)'],
+    [['models/clip_vision/', 'clip_vision/'], 'clip_vision', '视觉编码器 (clip_vision)'],
+    [['models/controlnet/', 'controlnet/'], 'controlnet', 'ControlNet (controlnet)'],
+    [['models/upscale_models/', 'upscale_models/'], 'upscale_models', '放大模型 (upscale_models)'],
+    [['models/embeddings/', 'embeddings/'], 'embeddings', '词嵌入 (embeddings)'],
+  ];
+
+  function classifyModelPath(path) {
+    const norm = String(path || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (!norm) return { category: 'other', label: '其他' };
+    const wrapped = '/' + norm + '/';
+    for (const [prefixes, code, label] of MODEL_CAT_RULES) {
+      if (prefixes.some(p => wrapped.includes('/' + p))) return { category: code, label };
+    }
+    return { category: 'other', label: '其他' };
+  }
+
+  // 页面运行状态与异步资源句柄
+  const state = {
+    disposed: false,
+    scripts: Array.isArray(bootstrap.scripts) ? bootstrap.scripts : [],
+    config: bootstrap.config || {},
+    env: null,
+    selectedScriptId: null,
+    parsed: null,
+    fileHash: '',
+    fileMtime: null,
+    visualDraft: null,
+    visualSnapshot: '',
+    modelGroupFilter: 'all',
+    modelCategoryFilter: 'all',
+    modelSearch: '',
+    nodeSearch: '',
+    sourceText: '',
+    sourceLoaded: false,
+    sourceFileHash: '',
+    sourceFileMtime: null,
+    sourceNewline: '\n',
+    scriptLoadGeneration: 0,
+    backups: [],
+    jobs: [],
+    jobsScope: 'current',
+    apps: [],
+    containers: [],
+    volumes: [],
+    currentVolume: '',
+    currentVolPath: '/',
+    activeTab: 'console',
+    activeJobId: null,
+    activeJob: null,
+    streamMode: 'idle', // 'idle' | 'job' | 'app'
+    logLines: [],
+    jobEventSource: null,
+    appLogEventSource: null,
+    pollTimer: 0,
+    toastTimer: 0,
+    activeControllers: new Set(),
+    activeXhrs: new Set(),
+    deferredTimers: new Set(),
+    objectUrls: new Set(),
+    pendingDiffAction: null,
+    lastDiffText: '',
+    pendingConfirmAction: null,
+    editingModel: null, // { groupIndex, itemIndex } | null
+  };
+
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'className') node.className = v;
+        else if (k === 'textContent') node.textContent = v;
+        else if (k === 'value' && 'value' in node) node.value = String(v);
+        else if (k === 'dataset') Object.assign(node.dataset, v);
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (v === true) node.setAttribute(k, '');
+        else node.setAttribute(k, String(v));
+      }
+    }
+    for (const child of children) {
+      if (child === undefined || child === null || child === false) continue;
+      node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+    }
+    return node;
+  }
+
+  function toast(message, type) {
+    if (state.disposed) return;
+    let box = document.querySelector('.ws-toast');
+    if (!box) {
+      box = document.createElement('div');
+      document.body.appendChild(box);
+    }
+    box.className = 'ws-toast' + (type ? ' ws-toast-' + type : '');
+    box.textContent = String(message || '');
+    box.classList.add('show');
+    window.clearTimeout(state.toastTimer);
+    state.toastTimer = window.setTimeout(() => box.classList.remove('show'), type === 'error' ? 3200 : 2000);
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(2) + ' MB';
+  }
+
+  function getSelectedScript() {
+    return state.scripts.find(s => Number(s.id) === Number(state.selectedScriptId)) || null;
+  }
+
+  async function apiFetch(url, options = {}) {
+    if (state.disposed) throw new DOMException('页面已离开', 'AbortError');
+    const controller = new AbortController();
+    state.activeControllers.add(controller);
+    const headers = Object.assign({ Accept: 'application/json' }, options.headers || {});
+    let body = options.body;
+    if (body && typeof body === 'object' && !(body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+    try {
+      const resp = await fetch(url, Object.assign({}, options, { headers, body, signal: controller.signal }));
+      const data = await resp.json().catch(() => null);
+      if (state.disposed) throw new DOMException('页面已离开', 'AbortError');
+      if (!resp.ok) {
+        const err = new Error(data?.error?.message || `请求失败（HTTP ${resp.status}）`);
+        err.status = resp.status;
+        err.code = data?.error?.code || '';
+        err.details = data?.error?.details || {};
+        throw err;
+      }
+      return data;
+    } finally {
+      state.activeControllers.delete(controller);
+    }
+  }
+
+  function deferPageTask(callback, delay) {
+    if (state.disposed) return;
+    const timer = window.setTimeout(() => {
+      state.deferredTimers.delete(timer);
+      if (!state.disposed) callback();
+    }, delay);
+    state.deferredTimers.add(timer);
+  }
+
+  function isAbortError(err) {
+    return Boolean(err && (err.name === 'AbortError' || state.disposed));
+  }
+
+  // ------------------------------------------------------------------
+  // 弹窗辅助（登记、新建、发现、元信息、Diff、二次确认）
+  // ------------------------------------------------------------------
+  function closeAllDialogs() {
+    qa('dialog[open]').forEach(d => { try { d.close(); } catch (_) {} });
+  }
+
+  qa('[data-cd-dialog-close]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const dlg = btn.closest('dialog');
+      if (dlg && dlg.open) dlg.close();
+    });
+  });
+
+  qa('[data-cd-url-help-trigger]').forEach(btn => {
+    btn.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.blur();
+      }
+    });
+  });
+
+  function openConfirmDialog({ eyebrow, title, message, preview, confirmText, onConfirm }) {
+    const dlg = q('[data-cd-confirm-dialog]');
+    q('[data-cd-confirm-eyebrow]').textContent = eyebrow || '请二次确认';
+    q('[data-cd-confirm-title]').textContent = title || '确认执行操作';
+    q('[data-cd-confirm-message]').textContent = message || '';
+    const prevEl = q('[data-cd-confirm-preview]');
+    if (preview) {
+      prevEl.textContent = preview;
+      prevEl.hidden = false;
+    } else {
+      prevEl.hidden = true;
+    }
+    q('[data-cd-confirm-ok]').textContent = confirmText || '确认执行';
+    state.pendingConfirmAction = onConfirm;
+    dlg.showModal();
+  }
+
+  q('[data-cd-confirm-ok]').addEventListener('click', async () => {
+    const dlg = q('[data-cd-confirm-dialog]');
+    const fn = state.pendingConfirmAction;
+    state.pendingConfirmAction = null;
+    if (dlg.open) dlg.close();
+    if (typeof fn === 'function') await fn();
+  });
+
+  function openDiffDialog({ title, subtitle, diffInfo, confirmText, onConfirm }) {
+    const dlg = q('[data-cd-diff-dialog]');
+    q('[data-cd-diff-title]').textContent = title || '变更差异预览';
+    q('[data-cd-diff-subtitle]').textContent = subtitle || '';
+    q('[data-cd-diff-added]').textContent = `+${diffInfo?.added_lines || 0} 行`;
+    q('[data-cd-diff-removed]').textContent = `-${diffInfo?.removed_lines || 0} 行`;
+    const viewer = q('[data-cd-diff-viewer]');
+    viewer.textContent = '';
+    const diffText = String(diffInfo?.diff || '');
+    state.lastDiffText = diffText;
+    if (!diffInfo?.has_changes || !diffText.trim()) {
+      viewer.append(el('div', { className: 'cd-diff-line cd-muted', textContent: '当前内容与目标版本完全一致，无任何差异。' }));
+    } else {
+      const frag = document.createDocumentFragment();
+      for (const line of diffText.split('\n')) {
+        let cls = 'cd-diff-line';
+        if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-meta';
+        else if (line.startsWith('@@')) cls += ' is-hunk';
+        else if (line.startsWith('+')) cls += ' is-add';
+        else if (line.startsWith('-')) cls += ' is-del';
+        frag.append(el('div', { className: cls, textContent: line }));
+      }
+      viewer.append(frag);
+    }
+    const confirmBtn = q('[data-cd-diff-confirm]');
+    if (confirmText && typeof onConfirm === 'function' && diffInfo?.has_changes) {
+      confirmBtn.textContent = confirmText;
+      confirmBtn.hidden = false;
+      state.pendingDiffAction = onConfirm;
+    } else {
+      confirmBtn.hidden = true;
+      state.pendingDiffAction = null;
+    }
+    dlg.showModal();
+  }
+
+  q('[data-cd-diff-confirm]').addEventListener('click', async () => {
+    const dlg = q('[data-cd-diff-dialog]');
+    const fn = state.pendingDiffAction;
+    state.pendingDiffAction = null;
+    if (dlg.open) dlg.close();
+    if (typeof fn === 'function') await fn();
+  });
+
+  q('[data-cd-copy-diff]').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(state.lastDiffText || '');
+      toast('Diff 内容已复制到剪贴板', 'success');
+    } catch (_) {
+      toast('复制失败，请手动选中复制', 'error');
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // 乐观锁冲突横幅管理
+  // ------------------------------------------------------------------
+  function hideConflictBanners() {
+    q('[data-cd-visual-conflict]').hidden = true;
+    q('[data-cd-source-conflict]').hidden = true;
+  }
+
+  function showConflictBanner(err) {
+    const detailHash = err?.details?.current_hash ? `（最新哈希 ${String(err.details.current_hash).slice(0, 8)}）` : '';
+    const msg = `${err.message || '脚本文件已被外部修改，请重新加载后再保存'}${detailHash}`;
+    q('[data-cd-visual-conflict-msg]').textContent = msg;
+    q('[data-cd-source-conflict-msg]').textContent = msg;
+    q('[data-cd-visual-conflict]').hidden = false;
+    q('[data-cd-source-conflict]').hidden = false;
+    toast('检测到并发冲突，已拦截保存以保护外部改动', 'warning');
+  }
+
+  qa('[data-cd-reload-script]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await loadSelectedScriptData(true);
+        hideConflictBanners();
+        toast('已重新加载磁盘最新版本', 'success');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // 标签页切换（支持 sessionStorage 与 URL ?tab= 同步）
+  // ------------------------------------------------------------------
+  function setActiveTab(tabName, persist = true) {
+    const valid = ['console', 'visual', 'source', 'volume'];
+    const next = valid.includes(tabName) ? tabName : 'console';
+    state.activeTab = next;
+    qa('[data-cd-tab]').forEach(btn => {
+      const active = btn.dataset.cdTab === next;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    qa('[data-cd-panel]').forEach(panel => {
+      panel.hidden = panel.dataset.cdPanel !== next;
+    });
+    if (persist) {
+      try { sessionStorage.setItem('comfy_deploy_tab', next); } catch (_) {}
+      const url = new URL(location.href);
+      url.searchParams.set('tab', next);
+      history.replaceState(null, '', url);
+    }
+    if (next === 'source' && state.selectedScriptId && !state.sourceLoaded) {
+      loadSourceAndBackups();
+    }
+    if (next === 'volume' && !state.volumes.length) {
+      loadVolumesList(false);
+    }
+  }
+
+  qa('[data-cd-tab]').forEach(btn => {
+    btn.addEventListener('click', () => setActiveTab(btn.dataset.cdTab, true));
+  });
+
+  // ------------------------------------------------------------------
+  // 顶部 Hero 区：脚本选择、环境状态卡片、停止计费
+  // ------------------------------------------------------------------
+  function renderScriptSelector() {
+    const sel = q('[data-cd-script-select]');
+    sel.textContent = '';
+    if (!state.scripts.length) {
+      sel.append(el('option', { value: '', textContent: '暂无已登记脚本' }));
+      state.selectedScriptId = null;
+    } else {
+      if (!state.scripts.some(s => Number(s.id) === Number(state.selectedScriptId))) {
+        let remembered = null;
+        try { remembered = Number(sessionStorage.getItem('comfy_deploy_script_id')); } catch (_) {}
+        const matched = state.scripts.find(s => Number(s.id) === remembered);
+        state.selectedScriptId = matched ? Number(matched.id) : Number(state.scripts[0].id);
+      }
+      for (const s of state.scripts) {
+        const label = s.gpu_type ? `${s.name} (${s.gpu_type})` : s.name;
+        const opt = el('option', { value: String(s.id), textContent: label });
+        if (Number(s.id) === Number(state.selectedScriptId)) opt.selected = true;
+        sel.append(opt);
+      }
+    }
+    q('[data-cd-empty-banner]').hidden = state.scripts.length > 0;
+    renderHeroScriptMeta();
+  }
+
+  function renderHeroScriptMeta() {
+    const script = getSelectedScript();
+    const pathEl = q('[data-cd-script-path]');
+    const kindEl = q('[data-cd-script-kind]');
+    const nlEl = q('[data-cd-script-newline]');
+    const urlEl = q('[data-cd-script-url]');
+    const metaBtn = q('[data-cd-open-meta]');
+    const appPill = q('[data-cd-hero-app]');
+    const gpuPill = q('[data-cd-hero-gpu]');
+    const busyPill = q('[data-cd-script-busy-pill]');
+    const warmupInput = q('[data-cd-warmup-url]');
+    const openUrlBtn = q('[data-cd-open-url]');
+
+    if (!script) {
+      pathEl.textContent = '未选择脚本';
+      pathEl.title = '';
+      kindEl.hidden = true;
+      nlEl.hidden = true;
+      urlEl.hidden = true;
+      metaBtn.disabled = true;
+      appPill.textContent = 'App：—';
+      gpuPill.textContent = 'GPU：—';
+      busyPill.className = 'cd-pill';
+      busyPill.lastElementChild.textContent = '未选择脚本';
+      warmupInput.value = '';
+      openUrlBtn.hidden = true;
+      qa('[data-cd-stop-billing], [data-cd-action], [data-cd-start-applogs]').forEach(b => { b.disabled = true; });
+      return;
+    }
+
+    pathEl.textContent = script.file_path;
+    pathEl.title = script.file_path;
+    kindEl.hidden = false;
+    kindEl.textContent = script.is_managed ? '受管模板' : '外部挂载';
+    kindEl.className = 'cd-pill ' + (script.is_managed ? 'is-accent' : '');
+    if (state.parsed?.newline) {
+      nlEl.hidden = false;
+      nlEl.textContent = state.parsed.newline;
+    } else {
+      nlEl.hidden = true;
+    }
+    if (script.last_deploy_url) {
+      urlEl.href = script.last_deploy_url;
+      urlEl.hidden = false;
+      openUrlBtn.href = script.last_deploy_url;
+      openUrlBtn.hidden = false;
+    } else {
+      urlEl.hidden = true;
+      openUrlBtn.hidden = true;
+    }
+    if (!warmupInput.value || warmupInput.dataset.boundScriptId !== String(script.id)) {
+      warmupInput.value = script.last_deploy_url || '';
+      warmupInput.dataset.boundScriptId = String(script.id);
+    }
+
+    metaBtn.disabled = false;
+    appPill.textContent = 'App：' + (script.app_name || '未识别');
+    gpuPill.textContent = 'GPU：' + (script.gpu_type || '未识别');
+
+    const isBusy = Boolean(script.is_busy);
+    busyPill.className = 'cd-pill ' + (isBusy ? 'is-running' : 'is-ok');
+    busyPill.lastElementChild.textContent = isBusy ? `执行中（作业 #${script.active_job_id}）` : '空闲可部署';
+
+    const envOk = state.env ? Boolean(state.env.available) : true;
+    qa('[data-cd-stop-billing]').forEach(btn => {
+      btn.disabled = !script.app_name || !envOk;
+    });
+    q('[data-cd-action="deploy"]').disabled = !script.file_exists || isBusy || !envOk;
+    q('[data-cd-action="deploy_force"]').disabled = !script.file_exists || isBusy || !envOk;
+    const hasRunDl = Boolean(state.parsed?.has_run_download);
+    q('[data-cd-action="run_download"]').disabled = !script.file_exists || isBusy || !envOk || !hasRunDl;
+    q('[data-cd-action="run_download"]').title = hasRunDl ? '执行 modal run <script>::run_download' : '当前脚本未定义 run_download 函数';
+    q('[data-cd-force-dl-wrap]').hidden = !Boolean(state.parsed?.run_download_supports_force);
+    q('[data-cd-action="warmup"]').disabled = false;
+    q('[data-cd-start-applogs]').disabled = !script.app_name || !envOk;
+
+    const scaledown = state.parsed?.scalars?.scaledown_window_seconds;
+    q('[data-cd-scaledown-hint]').textContent = scaledown ? `容器保活窗口：${scaledown} 秒` : '';
+
+    // 同步默认 Volume 名称
+    if (script.volume_name && !state.currentVolume) {
+      state.currentVolume = script.volume_name;
+      renderVolumeSelect();
+    }
+  }
+
+  function renderEnvCard() {
+    const card = q('[data-cd-env-card]');
+    const title = q('[data-cd-env-title]');
+    const detail = q('[data-cd-env-detail]');
+    const binEl = q('[data-cd-env-bin]');
+    const profilePill = q('[data-cd-hero-profile]');
+    const resolvedHint = q('[data-cd-cfg-resolved]');
+
+    if (!state.env) return;
+    card.classList.toggle('is-ready', Boolean(state.env.available));
+    card.classList.toggle('is-error', !state.env.available);
+    title.textContent = state.env.available
+      ? `Modal CLI ${state.env.modal_version || '就绪'}`
+      : 'Modal CLI 不可用';
+    detail.textContent = state.env.message || '';
+    binEl.textContent = state.env.modal_bin_resolved || '未找到可执行文件';
+    binEl.title = `来源：${state.env.modal_source || '未知'} · ${state.env.modal_bin_resolved || ''}`;
+    profilePill.textContent = 'Profile：' + (state.env.current_profile || '未激活');
+    profilePill.className = 'cd-pill ' + (state.env.current_profile ? 'is-ok' : 'is-warn');
+    if (resolvedHint) {
+      resolvedHint.textContent = state.env.modal_bin_resolved
+        ? `当前命中：${state.env.modal_bin_resolved}（来源：${state.env.modal_source}）`
+        : '';
+    }
+    renderProfilesList(state.env.profiles || [], state.env.current_profile || '');
+    renderHeroScriptMeta();
+  }
+
+  async function refreshEnvironment(showToast = false) {
+    try {
+      const data = await apiFetch('/api/comfy-deploy/env');
+      if (state.disposed) return;
+      state.env = data;
+      if (data.config) {
+        state.config = data.config;
+        fillConfigForm();
+      }
+      renderEnvCard();
+      if (data.available && !showToast && !state.apps.length && !state.containers.length) {
+        refreshCloudStatus(false);
+      }
+      if (showToast) toast(data.message || '环境状态已更新', data.available ? 'success' : 'warning');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      toast(err.message, 'error');
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 脚本切换与数据加载
+  // ------------------------------------------------------------------
+  async function refreshScriptsList(preserveSelection = true) {
+    const data = await apiFetch('/api/comfy-deploy/scripts');
+    if (state.disposed) return;
+    state.scripts = data.scripts || [];
+    if (!preserveSelection && state.scripts.length) {
+      state.selectedScriptId = Number(state.scripts[state.scripts.length - 1].id);
+    }
+    renderScriptSelector();
+  }
+
+  async function loadSelectedScriptData(forceSourceReload = false) {
+    const generation = ++state.scriptLoadGeneration;
+    const script = getSelectedScript();
+    if (!script) {
+      hideConflictBanners();
+      state.parsed = null;
+      state.visualDraft = null;
+      state.fileHash = '';
+      state.fileMtime = null;
+      state.sourceText = '';
+      state.sourceLoaded = false;
+      state.backups = [];
+      renderVisualEditor();
+      renderSourceEditor();
+      renderBackupsList();
+      await refreshJobsList();
+      return;
+    }
+
+    try { sessionStorage.setItem('comfy_deploy_script_id', String(script.id)); } catch (_) {}
+
+    // 切换脚本时关闭旧脚本的实时应用日志流
+    if (state.streamMode === 'app') stopLogStreams();
+
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/parsed`);
+      if (state.disposed || generation !== state.scriptLoadGeneration || Number(state.selectedScriptId) !== Number(script.id)) return;
+      const idx = state.scripts.findIndex(s => Number(s.id) === Number(script.id));
+      if (idx >= 0 && data.script) state.scripts[idx] = data.script;
+      state.parsed = data.parsed;
+      state.fileHash = data.file_hash || '';
+      state.fileMtime = data.file_mtime ?? null;
+      initVisualDraftFromParsed();
+      q('[data-cd-tab-models-count]').textContent = String(data.parsed?.total_models || 0);
+      q('[data-cd-tab-backups-count]').textContent = String(data.backups_count || 0);
+      if (data.script?.volume_name) {
+        state.currentVolume = data.script.volume_name;
+        renderVolumeSelect();
+      }
+      renderScriptSelector();
+      renderVisualEditor();
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (generation !== state.scriptLoadGeneration || Number(state.selectedScriptId) !== Number(script.id)) return;
+      state.parsed = null;
+      state.visualDraft = null;
+      renderVisualEditor();
+      toast(`解析脚本失败：${err.message}`, 'error');
+    }
+
+    state.sourceLoaded = false;
+    if (forceSourceReload || state.activeTab === 'source') {
+      await loadSourceAndBackups();
+    }
+    hideConflictBanners();
+    await refreshJobsList();
+  }
+
+  q('[data-cd-script-select]').addEventListener('change', async e => {
+    const val = Number(e.target.value);
+    state.selectedScriptId = Number.isFinite(val) && val > 0 ? val : null;
+    state.modelGroupFilter = 'all';
+    state.modelCategoryFilter = 'all';
+    state.sourceLoaded = false;
+    state.sourceFileHash = '';
+    state.sourceFileMtime = null;
+    state.fileHash = '';
+    state.fileMtime = null;
+    state.parsed = null;
+    state.visualDraft = null;
+    renderVisualEditor();
+    await loadSelectedScriptData(false);
+  });
+
+  // ------------------------------------------------------------------
+  // 控制台动作：部署 / 强制重建 / 预下载 / 停止计费 / 预热 / 云端状态
+  // ------------------------------------------------------------------
+  async function dispatchScriptJob(action, extraPayload = {}) {
+    const script = getSelectedScript();
+    if (!script) {
+      toast('请先选择或登记部署脚本', 'warning');
+      return;
+    }
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/jobs`, {
+        method: 'POST',
+        body: Object.assign({ action }, extraPayload),
+      });
+      if (state.disposed) return;
+      const job = data.job;
+      toast(`已启动作业 #${job.id}：${job.action_label}`, 'success');
+      setActiveTab('console', true);
+      await refreshScriptsList(true);
+      await refreshJobsList();
+      attachJobLogStream(job.id, job);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      toast(err.message, 'error');
+    }
+  }
+
+  qa('[data-cd-action]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const action = btn.dataset.cdAction;
+      if (action === 'deploy_force') {
+        const script = getSelectedScript();
+        openConfirmDialog({
+          eyebrow: 'FORCE REBUILD',
+          title: '确认强制重建镜像并部署？',
+          message: '将注入 MODAL_FORCE_BUILD=1 忽略 Modal 镜像缓存重新构建，耗时较长并产生云端构建开销。',
+          preview: script ? `MODAL_FORCE_BUILD=1 modal deploy ${script.file_path}` : '',
+          confirmText: '确认强制重建',
+          onConfirm: () => dispatchScriptJob('deploy_force'),
+        });
+        return;
+      }
+      if (action === 'run_download') {
+        const forceDl = Boolean(q('[data-cd-force-dl]').checked);
+        await dispatchScriptJob('run_download', { force_download: forceDl });
+        return;
+      }
+      if (action === 'warmup') {
+        const url = q('[data-cd-warmup-url]').value.trim();
+        await dispatchScriptJob('warmup', { url });
+        return;
+      }
+      await dispatchScriptJob(action);
+    });
+  });
+
+  qa('[data-cd-stop-billing]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const script = getSelectedScript();
+      if (!script || !script.app_name) {
+        toast('当前脚本未识别到 Modal App 名称，无法停止计费', 'warning');
+        return;
+      }
+      openConfirmDialog({
+        eyebrow: 'STOP BILLING',
+        title: `确认停止应用「${script.app_name}」以停止计费？`,
+        message: '将立即停止该 Modal App 及其活跃容器，未保存的 ComfyUI 前端队列状态会被终止。停止后可随时重新部署或唤醒。',
+        preview: `modal app stop -y ${script.app_name}`,
+        confirmText: '立即停止计费',
+        onConfirm: () => dispatchScriptJob('stop'),
+      });
+    });
+  });
+
+  q('[data-cd-save-url]').addEventListener('click', async () => {
+    const script = getSelectedScript();
+    if (!script) return;
+    const url = q('[data-cd-warmup-url]').value.trim();
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}`, {
+        method: 'PATCH',
+        body: { last_deploy_url: url },
+      });
+      if (state.disposed) return;
+      const idx = state.scripts.findIndex(s => Number(s.id) === Number(script.id));
+      if (idx >= 0) state.scripts[idx] = data.script;
+      renderHeroScriptMeta();
+      toast('部署访问地址已保存', 'success');
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  });
+
+  async function refreshCloudStatus(showToast = false) {
+    const appsBody = q('[data-cd-apps-body]');
+    const contBody = q('[data-cd-containers-body]');
+    q('[data-cd-apps-subtitle]').textContent = '正在查询云端应用列表…';
+    q('[data-cd-containers-subtitle]').textContent = '正在查询活跃容器…';
+    try {
+      const [appsResp, contResp] = await Promise.all([
+        apiFetch('/api/comfy-deploy/apps'),
+        apiFetch('/api/comfy-deploy/containers'),
+      ]);
+      if (state.disposed) return;
+      state.apps = appsResp.apps || [];
+      state.containers = contResp.containers || [];
+      renderCloudStatus();
+      if (showToast) toast('云端应用与容器状态已刷新', 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      appsBody.textContent = '';
+      appsBody.append(el('tr', null, el('td', { colSpan: 4, className: 'cd-muted', textContent: `刷新失败：${err.message}` })));
+      contBody.textContent = '';
+      contBody.append(el('tr', null, el('td', { colSpan: 4, className: 'cd-muted', textContent: `刷新失败：${err.message}` })));
+      q('[data-cd-apps-subtitle]').textContent = '云端查询失败，请检查代理或 Modal 登录状态';
+      q('[data-cd-containers-subtitle]').textContent = '云端查询失败';
+      if (showToast) toast(err.message, 'error');
+    }
+  }
+
+  function renderCloudStatus() {
+    const script = getSelectedScript();
+    const curApp = script?.app_name || '';
+    const appsBody = q('[data-cd-apps-body]');
+    const contBody = q('[data-cd-containers-body]');
+    const nowText = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    q('[data-cd-apps-subtitle]').textContent = `最近刷新：${nowText}`;
+    q('[data-cd-apps-count]').textContent = `${state.apps.length} 项`;
+
+    appsBody.textContent = '';
+    if (!state.apps.length) {
+      appsBody.append(el('tr', null, el('td', { colSpan: 4, className: 'cd-muted', textContent: '当前账号下无 Modal 应用' })));
+    } else {
+      for (const app of state.apps) {
+        const isCurrent = Boolean(curApp && app.name === curApp);
+        const stLower = String(app.state || '').toLowerCase();
+        const pillCls = stLower.includes('deploy') || stLower.includes('ephemeral') || stLower.includes('run')
+          ? 'cd-pill is-ok'
+          : (stLower.includes('stop') ? 'cd-pill' : 'cd-pill is-warn');
+        appsBody.append(el('tr', { className: isCurrent ? 'is-current' : '' },
+          el('td', null,
+            el('strong', { textContent: app.name || '—' }),
+            isCurrent ? el('span', { className: 'cd-pill is-accent', textContent: '当前脚本', style: 'margin-left:6px;' }) : null
+          ),
+          el('td', null, el('span', { className: pillCls }, el('i'), el('span', { textContent: app.state || '—' }))),
+          el('td', { className: 'cd-mono', textContent: String(app.tasks ?? 0) }),
+          el('td', { className: 'cd-mono cd-muted', textContent: app.app_id || '—' })
+        ));
+      }
+    }
+
+    const contCountEl = q('[data-cd-containers-count]');
+    contCountEl.textContent = `${state.containers.length} 运行中`;
+    contCountEl.className = 'cd-pill ' + (state.containers.length > 0 ? 'is-warn' : 'is-ok');
+    q('[data-cd-containers-subtitle]').textContent = state.containers.length > 0
+      ? `警告：检测到 ${state.containers.length} 个活跃容器正在计费，用完请及时停止`
+      : `最近刷新：${nowText} · 当前无计费容器运行`;
+
+    contBody.textContent = '';
+    if (!state.containers.length) {
+      contBody.append(el('tr', null, el('td', { colSpan: 4, className: 'cd-muted', textContent: '当前无运行中容器（零计费状态）' })));
+    } else {
+      for (const c of state.containers) {
+        const isCurrent = Boolean(curApp && c.app_name === curApp);
+        contBody.append(el('tr', { className: isCurrent ? 'is-current' : '' },
+          el('td', { className: 'cd-mono', textContent: c.container_id || '—' }),
+          el('td', { textContent: c.app_name || c.app_id || '—' }),
+          el('td', null, el('span', { className: 'cd-pill is-running' }, el('i'), el('span', { textContent: c.state || 'running' }))),
+          el('td', { className: 'cd-muted', textContent: c.start_time || '—' })
+        ));
+      }
+    }
+  }
+
+  q('[data-cd-refresh-cloud]').addEventListener('click', () => refreshCloudStatus(true));
+
+  // ------------------------------------------------------------------
+  // 实时终端日志流（SSE 作业流 + 实时应用日志流 + 自动滚动/停止/复制/下载）
+  // ------------------------------------------------------------------
+  function setStreamStatus(text, variant) {
+    const pill = q('[data-cd-stream-status]');
+    pill.className = 'cd-pill' + (variant ? ' ' + variant : '');
+    pill.lastElementChild.textContent = text;
+    q('[data-cd-stop-stream]').hidden = !(state.jobEventSource || state.appLogEventSource);
+  }
+
+  function clearTerminal(placeholder) {
+    state.logLines = [];
+    const out = q('[data-cd-log-output]');
+    out.textContent = '';
+    if (placeholder) out.append(el('div', { className: 'cd-log-empty', textContent: placeholder }));
+  }
+
+  function classifyLogLine(line) {
+    if (/\[错误\]|\[系统错误\]|Traceback|Error:|Exception:|失败/.test(line)) return 'cd-log-line is-err';
+    if (/\[系统\]|\[命令\]|https:\/\/[A-Za-z0-9._-]+\.modal\.run/.test(line)) return 'cd-log-line is-sys';
+    if (/\[预热|警告|WARNING/i.test(line)) return 'cd-log-line is-warn';
+    if (/已就绪|执行成功|HTTP 200|✓/.test(line)) return 'cd-log-line is-ok';
+    return 'cd-log-line';
+  }
+
+  function appendLogLine(line) {
+    const out = q('[data-cd-log-output]');
+    const empty = out.querySelector('.cd-log-empty');
+    if (empty) empty.remove();
+    const text = String(line ?? '');
+    state.logLines.push(text);
+    // 防止超长日志拖慢 DOM 渲染，保留最新 4000 行
+    if (state.logLines.length > 4000) {
+      state.logLines.shift();
+      if (out.firstElementChild) out.firstElementChild.remove();
+    }
+    out.append(el('div', { className: classifyLogLine(text), textContent: text }));
+    if (q('[data-cd-autoscroll]').checked) {
+      out.scrollTop = out.scrollHeight;
+    }
+  }
+
+  function stopLogStreams(updateLabel = true) {
+    if (state.jobEventSource) {
+      try { state.jobEventSource.close(); } catch (_) {}
+      state.jobEventSource = null;
+    }
+    if (state.appLogEventSource) {
+      try { state.appLogEventSource.close(); } catch (_) {}
+      state.appLogEventSource = null;
+    }
+    state.streamMode = 'idle';
+    q('[data-cd-stop-stream]').hidden = true;
+    if (updateLabel) setStreamStatus('已停止', '');
+  }
+
+  function updateCancelJobBtn(job) {
+    const btn = q('[data-cd-cancel-job]');
+    if (job && job.can_cancel) {
+      btn.hidden = false;
+      btn.dataset.jobId = String(job.id);
+    } else {
+      btn.hidden = true;
+      btn.dataset.jobId = '';
+    }
+  }
+
+  function attachJobLogStream(jobId, initialJob = null) {
+    stopLogStreams(false);
+    state.activeJobId = Number(jobId);
+    state.activeJob = initialJob;
+    state.streamMode = 'job';
+    clearTerminal('正在连接作业日志流…');
+    q('[data-cd-terminal-heading]').textContent = initialJob
+      ? `作业 #${jobId} · ${initialJob.action_label}`
+      : `作业 #${jobId} 日志`;
+    setStreamStatus('连接中…', 'is-running');
+    updateCancelJobBtn(initialJob);
+    renderJobsTable();
+
+    let lastSeq = 0;
+    const es = new EventSource(`/api/comfy-deploy/jobs/${encodeURIComponent(jobId)}/stream`);
+    state.jobEventSource = es;
+    q('[data-cd-stop-stream]').hidden = false;
+
+    es.addEventListener('status', ev => {
+      if (state.disposed || state.jobEventSource !== es) return;
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload.job) {
+          state.activeJob = payload.job;
+          q('[data-cd-terminal-heading]').textContent = `作业 #${payload.job.id} · ${payload.job.action_label}`;
+          updateCancelJobBtn(payload.job);
+          setStreamStatus(payload.job.status_label || '执行中', payload.job.is_terminal ? '' : 'is-running');
+        }
+      } catch (_) {}
+    });
+
+    es.addEventListener('log', ev => {
+      if (state.disposed || state.jobEventSource !== es) return;
+      try {
+        const payload = JSON.parse(ev.data);
+        const seq = Number(payload.seq || 0);
+        if (seq > 0 && seq <= lastSeq) return;
+        if (seq > 0) lastSeq = seq;
+        appendLogLine(payload.line);
+      } catch (_) {}
+    });
+
+    es.addEventListener('done', async ev => {
+      if (state.disposed || state.jobEventSource !== es) return;
+      if (state.jobEventSource === es) {
+        es.close();
+        state.jobEventSource = null;
+        state.streamMode = 'idle';
+        q('[data-cd-stop-stream]').hidden = true;
+      }
+      if (state.disposed) return;
+      let finalJob = state.activeJob;
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload.job) finalJob = payload.job;
+      } catch (_) {}
+      state.activeJob = finalJob;
+      updateCancelJobBtn(finalJob);
+      const st = finalJob?.status || 'succeeded';
+      const variant = st === 'succeeded' ? 'is-ok' : (st === 'cancelled' ? 'is-warn' : 'is-error');
+      setStreamStatus(finalJob?.status_label || '已结束', variant);
+      if (state.logLines.length === 0) {
+        clearTerminal('该作业已完成，无额外终端输出。');
+      }
+      if (finalJob?.result_url && Number(finalJob.script_id) === Number(state.selectedScriptId)) {
+        q('[data-cd-warmup-url]').value = finalJob.result_url;
+      }
+      await refreshScriptsList(true);
+      await refreshJobsList();
+      if (finalJob && ['deploy', 'deploy_force', 'stop'].includes(finalJob.action)) {
+        refreshCloudStatus(false);
+      }
+      if (finalJob && ['volume_put', 'volume_rm'].includes(finalJob.action) && state.currentVolume) {
+        loadVolumeFiles(state.currentVolume, state.currentVolPath, false);
+      }
+    });
+
+    es.onerror = () => {
+      if (state.jobEventSource !== es) return;
+      // 保留 EventSource，由浏览器携带 Last-Event-ID 自动重连。
+      setStreamStatus('连接中断，正在自动重连…', 'is-warn');
+    };
+  }
+
+  function startAppLogStream() {
+    const script = getSelectedScript();
+    if (!script || !script.app_name) {
+      toast('当前脚本未识别 Modal App 名称，无法订阅应用日志', 'warning');
+      return;
+    }
+    stopLogStreams(false);
+    state.streamMode = 'app';
+    state.activeJob = null;
+    updateCancelJobBtn(null);
+    clearTerminal(`正在订阅应用「${script.app_name}」的实时日志（modal app logs -f）…`);
+    q('[data-cd-terminal-heading]').textContent = `实时应用日志 · ${script.app_name}`;
+    setStreamStatus('连接中…', 'is-running');
+
+    const es = new EventSource(`/api/comfy-deploy/scripts/${encodeURIComponent(script.id)}/app-logs/stream`);
+    state.appLogEventSource = es;
+    q('[data-cd-stop-stream]').hidden = false;
+
+    es.addEventListener('ready', ev => {
+      if (state.disposed || state.appLogEventSource !== es) return;
+      try {
+        const payload = JSON.parse(ev.data);
+        setStreamStatus(`实时拉流中（${payload.app_name || script.app_name}）`, 'is-running');
+        appendLogLine(`[系统] 已连接应用「${payload.app_name || script.app_name}」实时日志流，切页或点击「停止日志流」将自动释放进程`);
+      } catch (_) {}
+    });
+
+    es.addEventListener('log', ev => {
+      if (state.disposed || state.appLogEventSource !== es) return;
+      try {
+        const payload = JSON.parse(ev.data);
+        appendLogLine(payload.line);
+      } catch (_) {}
+    });
+
+    es.addEventListener('end', ev => {
+      if (state.disposed || state.appLogEventSource !== es) return;
+      if (state.appLogEventSource === es) {
+        es.close();
+        state.appLogEventSource = null;
+        state.streamMode = 'idle';
+        q('[data-cd-stop-stream]').hidden = true;
+      }
+      if (state.disposed) return;
+      try {
+        const payload = JSON.parse(ev.data);
+        appendLogLine(`[系统] ${payload.message || '应用日志流已结束'}`);
+      } catch (_) {}
+      setStreamStatus('已结束', '');
+    });
+
+    es.onerror = () => {
+      if (state.appLogEventSource !== es) return;
+      setStreamStatus('连接中断，正在自动重连…', 'is-warn');
+    };
+  }
+
+  q('[data-cd-start-applogs]').addEventListener('click', startAppLogStream);
+  q('[data-cd-stop-stream]').addEventListener('click', () => {
+    stopLogStreams(true);
+    appendLogLine('[系统] 用户已手动停止日志流连接');
+  });
+  q('[data-cd-cancel-job]').addEventListener('click', async e => {
+    const jobId = Number(e.currentTarget.dataset.jobId);
+    if (!jobId) return;
+    try {
+      await apiFetch(`/api/comfy-deploy/jobs/${jobId}/cancel`, { method: 'POST' });
+      toast(`已发送作业 #${jobId} 中止信号`, 'warning');
+      await refreshJobsList();
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  });
+  q('[data-cd-scroll-bottom]').addEventListener('click', () => {
+    const out = q('[data-cd-log-output]');
+    out.scrollTop = out.scrollHeight;
+  });
+  q('[data-cd-copy-logs]').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(state.logLines.join('\n'));
+      toast('终端日志已复制到剪贴板', 'success');
+    } catch (_) {
+      toast('复制失败，请检查浏览器剪贴板权限', 'error');
+    }
+  });
+  q('[data-cd-download-logs]').addEventListener('click', () => {
+    const content = state.logLines.join('\n');
+    if (!content) { toast('当前终端无可下载日志', 'warning'); return; }
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    state.objectUrls.add(url);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = state.activeJobId ? `comfy_deploy_job_${state.activeJobId}.log` : 'comfy_deploy_app.log';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    deferPageTask(() => { URL.revokeObjectURL(url); state.objectUrls.delete(url); }, 1000);
+  });
+  q('[data-cd-clear-logs]').addEventListener('click', () => clearTerminal('日志已清空。'));
+
+  // ------------------------------------------------------------------
+  // 作业历史列表与活跃作业轻轮询
+  // ------------------------------------------------------------------
+  function jobStatusClass(status) {
+    if (status === 'succeeded') return 'cd-pill is-ok';
+    if (status === 'running' || status === 'queued') return 'cd-pill is-running';
+    if (status === 'cancelled') return 'cd-pill is-warn';
+    if (status === 'failed' || status === 'interrupted') return 'cd-pill is-error';
+    return 'cd-pill';
+  }
+
+  async function refreshJobsList() {
+    const params = new URLSearchParams({ limit: '30' });
+    if (state.jobsScope === 'current' && state.selectedScriptId) {
+      params.set('script_id', String(state.selectedScriptId));
+    }
+    try {
+      const data = await apiFetch('/api/comfy-deploy/jobs?' + params.toString());
+      if (state.disposed) return;
+      state.jobs = data.jobs || [];
+      renderJobsTable();
+      scheduleJobPollIfNeeded();
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  }
+
+  function renderJobsTable() {
+    const tbody = q('[data-cd-jobs-body]');
+    tbody.textContent = '';
+    if (!state.jobs.length) {
+      tbody.append(el('tr', null, el('td', { colSpan: 6, className: 'cd-muted', textContent: '暂无作业记录' })));
+      return;
+    }
+    for (const job of state.jobs) {
+      const isSelected = Number(state.activeJobId) === Number(job.id);
+      const summary = job.result_url || job.error_message || job.command || '—';
+      tbody.append(el('tr', { className: isSelected ? 'is-selected' : '' },
+        el('td', { className: 'cd-mono', textContent: '#' + job.id }),
+        el('td', { textContent: job.action_label || job.action }),
+        el('td', null, el('span', { className: jobStatusClass(job.status) }, el('i'), el('span', { textContent: job.status_label || job.status }))),
+        el('td', { className: 'cd-mono cd-cell-trunc', title: summary, textContent: summary }),
+        el('td', { className: 'cd-muted', textContent: job.created_at || '—' }),
+        el('td', null,
+          el('div', { className: 'cd-row-actions' },
+            el('button', {
+              type: 'button',
+              className: 'cd-btn cd-btn-secondary cd-btn-sm',
+              textContent: '查看日志',
+              onClick: () => attachJobLogStream(job.id, job),
+            }),
+            job.can_cancel ? el('button', {
+              type: 'button',
+              className: 'cd-btn cd-btn-danger cd-btn-sm',
+              textContent: '取消',
+              onClick: async () => {
+                try {
+                  await apiFetch(`/api/comfy-deploy/jobs/${job.id}/cancel`, { method: 'POST' });
+                  toast(`已发送作业 #${job.id} 取消信号`, 'warning');
+                  await refreshJobsList();
+                } catch (err) {
+                  if (!isAbortError(err)) toast(err.message, 'error');
+                }
+              },
+            }) : null
+          )
+        )
+      ));
+    }
+  }
+
+  function scheduleJobPollIfNeeded() {
+    if (state.pollTimer) { window.clearTimeout(state.pollTimer); state.pollTimer = 0; }
+    if (state.disposed || document.hidden) return;
+    const hasRunning = state.jobs.some(j => j.status === 'queued' || j.status === 'running');
+    if (hasRunning) {
+      state.pollTimer = window.setTimeout(async () => {
+        state.pollTimer = 0;
+        if (state.disposed || document.hidden) return;
+        await refreshJobsList();
+        await refreshScriptsList(true);
+      }, 3000);
+    }
+  }
+
+  qa('[data-cd-jobs-scope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.jobsScope = btn.dataset.cdJobsScope;
+      qa('[data-cd-jobs-scope]').forEach(b => b.classList.toggle('is-active', b === btn));
+      refreshJobsList();
+    });
+  });
+  q('[data-cd-refresh-jobs]').addEventListener('click', refreshJobsList);
+
+  // ------------------------------------------------------------------
+  // 标签 2：可视化配置（GPU 切卡、核心常量、节点、模型、Diff 预览与保存）
+  // ------------------------------------------------------------------
+  function initVisualDraftFromParsed() {
+    if (!state.parsed) {
+      state.visualDraft = null;
+      state.visualSnapshot = '';
+      return;
+    }
+    const scalars = {};
+    const fieldsMeta = state.parsed.scalar_fields || {};
+    for (const spec of SCALAR_FIELDS) {
+      if (fieldsMeta[spec.key]?.present) {
+        scalars[spec.key] = state.parsed.scalars[spec.key];
+      }
+    }
+    if (fieldsMeta.gpu_type?.present) {
+      scalars.gpu_type = state.parsed.scalars.gpu_type || '';
+    }
+    state.visualDraft = {
+      scalars,
+      custom_nodes: [...(state.parsed.custom_nodes || [])],
+      model_groups: (state.parsed.model_groups || []).map(g => ({
+        name: g.name,
+        label: g.label,
+        editable: Boolean(g.editable),
+        item_format: g.item_format,
+        path_key: g.path_key,
+        items: (g.items || []).map(it => ({
+          url: it.url || '',
+          url_is_none: Boolean(it.url_is_none),
+          filename: it.filename || '',
+          path: it.path || '',
+          category: it.category || 'other',
+          category_label: it.category_label || '其他',
+        })),
+      })),
+    };
+    state.visualSnapshot = JSON.stringify(state.visualDraft);
+  }
+
+  function buildVisualUpdatesPayload() {
+    if (!state.parsed || !state.visualDraft) return {};
+    const updates = { scalars: {} };
+    const fieldsMeta = state.parsed.scalar_fields || {};
+    if (fieldsMeta.gpu_type?.present) {
+      updates.scalars.gpu_type = state.visualDraft.scalars.gpu_type;
+    }
+    for (const spec of SCALAR_FIELDS) {
+      if (!fieldsMeta[spec.key]?.present) continue;
+      const val = state.visualDraft.scalars[spec.key];
+      if (spec.type === 'number') {
+        const num = Number(val);
+        if (!Number.isInteger(num) || num <= 0) {
+          throw new Error(`「${spec.label}」必须为正整数`);
+        }
+        updates.scalars[spec.key] = num;
+      } else {
+        updates.scalars[spec.key] = String(val ?? '');
+      }
+    }
+    if (state.parsed.has_custom_nodes && state.parsed.custom_nodes_editable) {
+      updates.custom_nodes = [...state.visualDraft.custom_nodes];
+    }
+    const editableGroups = state.visualDraft.model_groups
+      .filter(g => g.editable)
+      .map(g => ({
+        name: g.name,
+        items: g.items.map(it => ({
+          url: it.url_is_none && !it.url ? null : it.url,
+          url_is_none: Boolean(it.url_is_none && !it.url),
+          filename: it.filename,
+          path: it.path,
+        })),
+      }));
+    if (editableGroups.length) updates.model_groups = editableGroups;
+    return updates;
+  }
+
+  function updateVisualDirtyIndicator() {
+    const pill = q('[data-cd-dirty-pill]');
+    const hashEl = q('[data-cd-hash-badge]');
+    const dirty = Boolean(state.visualDraft && JSON.stringify(state.visualDraft) !== state.visualSnapshot);
+    pill.className = 'cd-pill ' + (dirty ? 'is-warn' : 'is-ok');
+    pill.lastElementChild.textContent = dirty ? '有未保存更改' : '已与磁盘同步';
+    hashEl.textContent = state.fileHash ? `Hash: ${state.fileHash.slice(0, 10)}` : 'Hash: —';
+    const hasScript = Boolean(state.parsed && state.visualDraft);
+    q('[data-cd-visual-reset]').disabled = !dirty;
+    q('[data-cd-preview-diff]').disabled = !hasScript;
+    q('[data-cd-save-visual]').disabled = !hasScript;
+  }
+
+  function renderVisualEditor() {
+    const warningsBox = q('[data-cd-parse-warnings]');
+    const gpuGrid = q('[data-cd-gpu-grid]');
+    const gpuSelect = q('[data-cd-gpu-select]');
+    const archPill = q('[data-cd-gpu-arch-pill]');
+    const scalarsGrid = q('[data-cd-scalars-grid]');
+    const volsSummary = q('[data-cd-volumes-summary]');
+
+    if (!state.parsed || !state.visualDraft) {
+      warningsBox.hidden = true;
+      gpuGrid.textContent = '';
+      gpuGrid.append(el('p', { className: 'cd-muted', textContent: '请先选择有效的部署脚本。' }));
+      gpuSelect.textContent = '';
+      archPill.textContent = 'GPU 架构：—';
+      scalarsGrid.textContent = '';
+      volsSummary.textContent = '';
+      renderNodesList();
+      renderModelsSection();
+      updateVisualDirtyIndicator();
+      return;
+    }
+
+    // 警告信息
+    const warns = state.parsed.warnings || [];
+    warningsBox.textContent = '';
+    warningsBox.hidden = !warns.length;
+    warns.forEach(w => warningsBox.append(el('div', { textContent: '⚠ ' + w })));
+
+    // 1) GPU 切卡区
+    const gpuEditable = Boolean(state.parsed.scalar_fields?.gpu_type?.present);
+    const currentGpu = state.visualDraft.scalars.gpu_type || '';
+    const gpuOptions = state.parsed.gpu_options || [];
+    const archMap = state.parsed.gpu_arch_map || {};
+    q('[data-cd-gpu-subtitle]').textContent = state.parsed.has_gpu_arch_map
+      ? '已自动识别脚本中的 _GPU_ARCH_MAP 合法卡型表，切卡后自动匹配对应 CUDA 架构。'
+      : '脚本未定义 _GPU_ARCH_MAP，已提供常用 Modal GPU 预设选项。';
+    archPill.textContent = archMap[currentGpu]
+      ? `CUDA 架构：${archMap[currentGpu]}`
+      : (currentGpu ? `已选：${currentGpu}` : 'GPU 架构：—');
+
+    gpuGrid.textContent = '';
+    gpuSelect.textContent = '';
+    gpuSelect.disabled = !gpuEditable;
+    for (const gpu of gpuOptions) {
+      const selected = gpu === currentGpu;
+      const arch = archMap[gpu] || 'Modal GPU';
+      gpuGrid.append(el('button', {
+        type: 'button',
+        className: 'cd-gpu-card' + (selected ? ' is-selected' : ''),
+        disabled: !gpuEditable,
+        onClick: () => {
+          state.visualDraft.scalars.gpu_type = gpu;
+          renderVisualEditor();
+        },
+      }, el('strong', { textContent: gpu }), el('small', { textContent: arch })));
+      const opt = el('option', { value: gpu, textContent: archMap[gpu] ? `${gpu} (${archMap[gpu]})` : gpu });
+      if (selected) opt.selected = true;
+      gpuSelect.append(opt);
+    }
+
+    // 2) 核心常量与 Volume 摘要
+    volsSummary.textContent = '';
+    (state.parsed.volumes || []).forEach(v => {
+      volsSummary.append(el('span', {
+        className: 'cd-pill' + (v.is_primary ? ' is-accent' : ''),
+        textContent: `${v.is_primary ? '主卷' : '辅助卷'}：${v.name}`,
+      }));
+    });
+    if (state.parsed.scalars?.max_containers != null) {
+      volsSummary.append(el('span', { className: 'cd-pill', textContent: `max_containers=${state.parsed.scalars.max_containers}` }));
+    }
+
+    scalarsGrid.textContent = '';
+    const fieldsMeta = state.parsed.scalar_fields || {};
+    for (const spec of SCALAR_FIELDS) {
+      const meta = fieldsMeta[spec.key];
+      const present = Boolean(meta?.present);
+      // 可选的扩展字段如果脚本未定义则折叠不渲染，保持界面整洁；四大核心字段始终展示
+      const coreAlwaysShow = ['app_name', 'volume_name', 'scaledown_window_seconds', 'timeout_seconds'].includes(spec.key);
+      if (!present && !coreAlwaysShow) continue;
+      const hint = present ? (meta.symbol_name || meta.source_kind) : '当前脚本未定义';
+      const input = el('input', {
+        type: spec.type,
+        className: 'cd-mono',
+        value: present ? String(state.visualDraft.scalars[spec.key] ?? '') : '',
+        placeholder: spec.placeholder || '',
+        disabled: !present,
+        min: spec.min,
+        max: spec.max,
+        onInput: e => {
+          const rawVal = e.target.value;
+          state.visualDraft.scalars[spec.key] = (spec.type === 'number' && /^\d+$/.test(rawVal)) ? Number(rawVal) : rawVal;
+          updateVisualDirtyIndicator();
+        },
+      });
+      scalarsGrid.append(el('label', { className: 'cd-field' },
+        el('span', null, spec.label, el('small', { textContent: hint })),
+        input
+      ));
+    }
+
+    renderNodesList();
+    renderModelsSection();
+    updateVisualDirtyIndicator();
+  }
+
+  q('[data-cd-gpu-select]').addEventListener('change', e => {
+    if (!state.visualDraft) return;
+    state.visualDraft.scalars.gpu_type = e.target.value;
+    renderVisualEditor();
+  });
+
+  // 3) 自定义节点列表
+  function renderNodesList() {
+    const list = q('[data-cd-node-list]');
+    const addInput = q('[data-cd-node-new]');
+    const addBtn = q('[data-cd-node-add]');
+    const countEl = q('[data-cd-nodes-count]');
+    const subEl = q('[data-cd-nodes-subtitle]');
+
+    list.textContent = '';
+    if (!state.parsed || !state.visualDraft) {
+      countEl.textContent = '0 个节点';
+      addInput.disabled = true;
+      addBtn.disabled = true;
+      return;
+    }
+
+    const editable = Boolean(state.parsed.has_custom_nodes && state.parsed.custom_nodes_editable);
+    addInput.disabled = !editable;
+    addBtn.disabled = !editable;
+    const nodes = state.visualDraft.custom_nodes;
+    countEl.textContent = `${nodes.length} 个节点`;
+    subEl.textContent = !state.parsed.has_custom_nodes
+      ? '当前脚本未定义 custom_nodes 列表，如需添加请切换至「源码与备份」编辑。'
+      : (!state.parsed.custom_nodes_editable
+        ? 'custom_nodes 含动态表达式，已切换为只读保护原代码。'
+        : '按列表顺序安装 ComfyUI 自定义节点，支持搜索过滤、增删与调序。');
+
+    const keyword = state.nodeSearch.trim().toLowerCase();
+    let shown = 0;
+    nodes.forEach((nodeUrl, idx) => {
+      if (keyword && !nodeUrl.toLowerCase().includes(keyword)) return;
+      shown += 1;
+      list.append(el('div', { className: 'cd-node-item' },
+        el('span', { className: 'cd-node-idx cd-mono', textContent: String(idx + 1) }),
+        el('span', { className: 'cd-node-url cd-mono', title: nodeUrl, textContent: nodeUrl }),
+        editable ? el('div', { className: 'cd-row-actions' },
+          el('button', {
+            type: 'button',
+            className: 'cd-btn cd-btn-ghost cd-btn-sm',
+            textContent: '↑',
+            title: '上移',
+            disabled: idx === 0,
+            onClick: () => {
+              const tmp = nodes[idx - 1]; nodes[idx - 1] = nodes[idx]; nodes[idx] = tmp;
+              renderNodesList();
+              updateVisualDirtyIndicator();
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'cd-btn cd-btn-ghost cd-btn-sm',
+            textContent: '↓',
+            title: '下移',
+            disabled: idx === nodes.length - 1,
+            onClick: () => {
+              const tmp = nodes[idx + 1]; nodes[idx + 1] = nodes[idx]; nodes[idx] = tmp;
+              renderNodesList();
+              updateVisualDirtyIndicator();
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'cd-btn cd-btn-danger cd-btn-sm',
+            textContent: '移除',
+            onClick: () => {
+              nodes.splice(idx, 1);
+              renderNodesList();
+              updateVisualDirtyIndicator();
+            },
+          })
+        ) : null
+      ));
+    });
+    if (!shown) {
+      list.append(el('p', { className: 'cd-muted', textContent: nodes.length ? '没有匹配搜索条件的节点' : '暂无自定义节点' }));
+    }
+  }
+
+  function addCustomNode() {
+    if (!state.visualDraft || !state.parsed?.custom_nodes_editable) return;
+    const input = q('[data-cd-node-new]');
+    const val = input.value.trim();
+    if (!val) { toast('请输入自定义节点 Git 地址或名称', 'warning'); return; }
+    if (state.visualDraft.custom_nodes.includes(val)) {
+      toast('该节点已存在于列表中', 'warning');
+      return;
+    }
+    state.visualDraft.custom_nodes.push(val);
+    input.value = '';
+    renderNodesList();
+    updateVisualDirtyIndicator();
+  }
+
+  q('[data-cd-node-add]').addEventListener('click', addCustomNode);
+  q('[data-cd-node-new]').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); addCustomNode(); }
+  });
+  q('[data-cd-node-search]').addEventListener('input', e => {
+    state.nodeSearch = e.target.value;
+    renderNodesList();
+  });
+
+  // 4) 模型清单筛选、渲染与增删改弹窗
+  function renderModelsSection() {
+    const groupBar = q('[data-cd-model-group-bar]');
+    const catBar = q('[data-cd-model-category-bar]');
+    const tbody = q('[data-cd-models-body]');
+    const groupCol = q('[data-cd-model-group-col]');
+    const addBtn = q('[data-cd-model-add]');
+
+    groupBar.textContent = '';
+    catBar.textContent = '';
+    tbody.textContent = '';
+
+    if (!state.parsed || !state.visualDraft || !state.visualDraft.model_groups.length) {
+      groupBar.hidden = true;
+      addBtn.disabled = true;
+      tbody.append(el('tr', null, el('td', { colSpan: 6, className: 'cd-muted', textContent: '当前脚本未识别到可编辑的模型清单' })));
+      q('[data-cd-tab-models-count]').textContent = '0';
+      return;
+    }
+
+    const groups = state.visualDraft.model_groups;
+    const multiGroup = groups.length > 1;
+    groupBar.hidden = !multiGroup;
+    groupCol.hidden = !multiGroup;
+    const hasAnyEditable = groups.some(g => g.editable);
+    addBtn.disabled = !hasAnyEditable;
+
+    const totalModels = groups.reduce((acc, g) => acc + g.items.length, 0);
+    q('[data-cd-tab-models-count]').textContent = String(totalModels);
+
+    if (multiGroup) {
+      const chips = el('div', { className: 'cd-chip-group' });
+      chips.append(el('button', {
+        type: 'button',
+        className: 'cd-chip' + (state.modelGroupFilter === 'all' ? ' is-active' : ''),
+        textContent: `全部分组 (${totalModels})`,
+        onClick: () => { state.modelGroupFilter = 'all'; renderModelsSection(); },
+      }));
+      groups.forEach(g => {
+        chips.append(el('button', {
+          type: 'button',
+          className: 'cd-chip' + (state.modelGroupFilter === g.name ? ' is-active' : ''),
+          textContent: `${g.label} (${g.items.length})`,
+          onClick: () => { state.modelGroupFilter = g.name; renderModelsSection(); },
+        }));
+      });
+      groupBar.append(chips);
+    }
+
+    // 统计当前选中分组下的各分类数量
+    const catCounts = {};
+    const visibleGroups = groups
+      .map((g, gi) => ({ group: g, gi }))
+      .filter(({ group }) => state.modelGroupFilter === 'all' || group.name === state.modelGroupFilter);
+
+    let scopedTotal = 0;
+    visibleGroups.forEach(({ group }) => {
+      group.items.forEach(it => {
+        scopedTotal += 1;
+        catCounts[it.category] = (catCounts[it.category] || 0) + 1;
+      });
+    });
+
+    const catLabels = state.parsed.category_labels || {};
+    const orderedCats = ['checkpoints', 'diffusion_models', 'text_encoders', 'vae', 'loras', 'clip_vision', 'controlnet', 'upscale_models', 'embeddings', 'other'];
+    catBar.append(el('button', {
+      type: 'button',
+      className: 'cd-chip' + (state.modelCategoryFilter === 'all' ? ' is-active' : ''),
+      textContent: `全部分类 (${scopedTotal})`,
+      onClick: () => { state.modelCategoryFilter = 'all'; renderModelsSection(); },
+    }));
+    orderedCats.forEach(cat => {
+      const cnt = catCounts[cat] || 0;
+      if (!cnt && state.modelCategoryFilter !== cat) return;
+      catBar.append(el('button', {
+        type: 'button',
+        className: 'cd-chip' + (state.modelCategoryFilter === cat ? ' is-active' : ''),
+        textContent: `${catLabels[cat] || cat} (${cnt})`,
+        onClick: () => { state.modelCategoryFilter = cat; renderModelsSection(); },
+      }));
+    });
+
+    const keyword = state.modelSearch.trim().toLowerCase();
+    const frag = document.createDocumentFragment();
+    let renderedRows = 0;
+
+    visibleGroups.forEach(({ group, gi }) => {
+      group.items.forEach((item, ii) => {
+        if (state.modelCategoryFilter !== 'all' && item.category !== state.modelCategoryFilter) return;
+        if (keyword) {
+          const hay = `${item.filename} ${item.path} ${item.url}`.toLowerCase();
+          if (!hay.includes(keyword)) return;
+        }
+        renderedRows += 1;
+        const urlCellText = item.url
+          ? item.url
+          : (item.url_is_none ? '（仅本地 Volume · None）' : '（仅本地 Volume · 空）');
+        frag.append(el('tr', null,
+          multiGroup ? el('td', null, el('span', { className: 'cd-pill', textContent: group.name })) : null,
+          el('td', null, el('span', { className: 'cd-pill is-accent', textContent: item.category })),
+          el('td', { className: 'cd-mono cd-cell-trunc', title: item.filename, textContent: item.filename }),
+          el('td', { className: 'cd-mono cd-cell-trunc', title: item.path, textContent: item.path }),
+          el('td', { className: 'cd-mono cd-cell-trunc cd-muted', title: item.url || urlCellText, textContent: urlCellText }),
+          el('td', null,
+            group.editable ? el('div', { className: 'cd-row-actions' },
+              el('button', {
+                type: 'button',
+                className: 'cd-btn cd-btn-secondary cd-btn-sm',
+                textContent: '编辑',
+                onClick: () => openModelDialog(gi, ii),
+              }),
+              el('button', {
+                type: 'button',
+                className: 'cd-btn cd-btn-danger cd-btn-sm',
+                textContent: '删除',
+                onClick: () => {
+                  group.items.splice(ii, 1);
+                  renderModelsSection();
+                  updateVisualDirtyIndicator();
+                },
+              })
+            ) : el('span', { className: 'cd-muted', textContent: '只读' })
+          )
+        ));
+      });
+    });
+
+    if (!renderedRows) {
+      tbody.append(el('tr', null, el('td', { colSpan: multiGroup ? 6 : 5, className: 'cd-muted', textContent: '当前筛选条件下无模型条目' })));
+    } else {
+      tbody.append(frag);
+    }
+  }
+
+  q('[data-cd-model-search]').addEventListener('input', e => {
+    state.modelSearch = e.target.value;
+    renderModelsSection();
+  });
+
+  function openModelDialog(groupIndex = null, itemIndex = null) {
+    if (!state.visualDraft) return;
+    const editableGroups = state.visualDraft.model_groups
+      .map((g, idx) => ({ g, idx }))
+      .filter(({ g }) => g.editable);
+    if (!editableGroups.length) {
+      toast('当前脚本没有可编辑的模型分组', 'warning');
+      return;
+    }
+    const dlg = q('[data-cd-model-dialog]');
+    const groupSelect = q('[data-cd-model-group]');
+    const groupField = q('[data-cd-model-group-field]');
+    groupSelect.textContent = '';
+    editableGroups.forEach(({ g, idx }) => {
+      groupSelect.append(el('option', { value: String(idx), textContent: g.label || g.name }));
+    });
+    groupField.hidden = editableGroups.length <= 1;
+    q('[data-cd-model-error]').hidden = true;
+
+    if (groupIndex !== null && itemIndex !== null) {
+      state.editingModel = { groupIndex, itemIndex };
+      const item = state.visualDraft.model_groups[groupIndex].items[itemIndex];
+      q('[data-cd-model-dialog-title]').textContent = '编辑模型条目';
+      groupSelect.value = String(groupIndex);
+      q('[data-cd-model-filename]').value = item.filename;
+      q('[data-cd-model-path]').value = item.path;
+      q('[data-cd-model-url]').value = item.url;
+      q('[data-cd-model-url-none]').checked = Boolean(item.url_is_none && !item.url);
+    } else {
+      state.editingModel = null;
+      q('[data-cd-model-dialog-title]').textContent = '新增模型条目';
+      const defaultGroup = editableGroups.find(({ g }) => g.name === state.modelGroupFilter) || editableGroups[0];
+      groupSelect.value = String(defaultGroup.idx);
+      q('[data-cd-model-filename]').value = '';
+      q('[data-cd-model-path]').value = 'models/checkpoints/';
+      q('[data-cd-model-url]').value = '';
+      q('[data-cd-model-url-none]').checked = false;
+    }
+    dlg.showModal();
+  }
+
+  q('[data-cd-model-add]').addEventListener('click', () => openModelDialog(null, null));
+
+  qa('[data-cd-path-prefix]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const prefix = chip.dataset.cdPathPrefix;
+      const fn = q('[data-cd-model-filename]').value.trim();
+      q('[data-cd-model-path]').value = fn ? `${prefix}${fn}` : prefix;
+    });
+  });
+
+  q('[data-cd-model-url]').addEventListener('input', e => {
+    if (e.target.value.trim()) q('[data-cd-model-url-none]').checked = false;
+  });
+
+  q('[data-cd-model-form]').addEventListener('submit', e => {
+    e.preventDefault();
+    const errEl = q('[data-cd-model-error]');
+    errEl.hidden = true;
+    const targetGi = Number(q('[data-cd-model-group]').value);
+    const filename = q('[data-cd-model-filename]').value.trim();
+    const path = q('[data-cd-model-path]').value.trim();
+    const url = q('[data-cd-model-url]').value.trim();
+    const urlIsNone = !url && Boolean(q('[data-cd-model-url-none]').checked);
+    if (!filename || !path) {
+      errEl.textContent = '文件名与 ComfyUI 目标路径不能为空';
+      errEl.hidden = false;
+      return;
+    }
+    const { category, label } = classifyModelPath(path);
+    const entry = { url, url_is_none: urlIsNone, filename, path, category, category_label: label };
+
+    if (state.editingModel) {
+      const { groupIndex, itemIndex } = state.editingModel;
+      if (groupIndex === targetGi) {
+        state.visualDraft.model_groups[groupIndex].items[itemIndex] = entry;
+      } else {
+        state.visualDraft.model_groups[groupIndex].items.splice(itemIndex, 1);
+        state.visualDraft.model_groups[targetGi].items.push(entry);
+      }
+    } else {
+      state.visualDraft.model_groups[targetGi].items.push(entry);
+    }
+    q('[data-cd-model-dialog]').close();
+    renderModelsSection();
+    updateVisualDirtyIndicator();
+  });
+
+  q('[data-cd-visual-reset]').addEventListener('click', () => {
+    initVisualDraftFromParsed();
+    renderVisualEditor();
+    toast('已放弃未保存的可视化改动', 'success');
+  });
+
+  async function saveVisualUpdates() {
+    const script = getSelectedScript();
+    if (!script) return;
+    let updates;
+    try {
+      updates = buildVisualUpdatesPayload();
+    } catch (err) {
+      toast(err.message, 'error');
+      return;
+    }
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/save-visual`, {
+        method: 'POST',
+        body: {
+          updates,
+          expected_hash: state.fileHash,
+          expected_mtime: state.fileMtime,
+        },
+      });
+      if (state.disposed || Number(state.selectedScriptId) !== Number(script.id)) return;
+      hideConflictBanners();
+      state.fileHash = data.file_hash || state.fileHash;
+      state.fileMtime = data.file_mtime ?? state.fileMtime;
+      if (data.parsed) state.parsed = data.parsed;
+      if (data.script) {
+        const idx = state.scripts.findIndex(s => Number(s.id) === Number(script.id));
+        if (idx >= 0) state.scripts[idx] = data.script;
+      }
+      initVisualDraftFromParsed();
+      state.sourceLoaded = false;
+      renderScriptSelector();
+      renderVisualEditor();
+      if (data.changed) {
+        const curCount = Number(q('[data-cd-tab-backups-count]').textContent || '0');
+        q('[data-cd-tab-backups-count]').textContent = String(curCount + 1);
+      }
+      toast(data.message || '配置已保存', 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (err.status === 409 && err.code === 'conflict') {
+        showConflictBanner(err);
+      } else {
+        toast(err.message, 'error');
+      }
+    }
+  }
+
+  q('[data-cd-preview-diff]').addEventListener('click', async () => {
+    const script = getSelectedScript();
+    if (!script) return;
+    let updates;
+    try {
+      updates = buildVisualUpdatesPayload();
+    } catch (err) {
+      toast(err.message, 'error');
+      return;
+    }
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/preview-diff`, {
+        method: 'POST',
+        body: { updates },
+      });
+      if (state.disposed) return;
+      openDiffDialog({
+        title: `修改 Diff 预览 · ${script.name}`,
+        subtitle: '仅替换发生变化的 AST 区块，未改动注释与自定义代码完全保持原样',
+        diffInfo: data,
+        confirmText: '确认保存并自动备份',
+        onConfirm: saveVisualUpdates,
+      });
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  });
+
+  q('[data-cd-save-visual]').addEventListener('click', saveVisualUpdates);
+
+  // ------------------------------------------------------------------
+  // 标签 3：源码编辑器（同步行号、语法校验反馈）与历史备份/回滚
+  // ------------------------------------------------------------------
+  let lastGutterLines = 0;
+  function syncLineNumbers() {
+    const editor = q('[data-cd-source-editor]');
+    const gutter = q('[data-cd-line-gutter]');
+    const count = Math.max(1, (editor.value || '').split('\n').length);
+    if (count !== lastGutterLines) {
+      const nums = [];
+      for (let i = 1; i <= count; i++) nums.push(String(i));
+      gutter.textContent = nums.join('\n');
+      lastGutterLines = count;
+    }
+    gutter.scrollTop = editor.scrollTop;
+  }
+
+  const sourceEditor = q('[data-cd-source-editor]');
+  sourceEditor.addEventListener('input', syncLineNumbers);
+  sourceEditor.addEventListener('scroll', () => {
+    q('[data-cd-line-gutter]').scrollTop = sourceEditor.scrollTop;
+  });
+  sourceEditor.addEventListener('keydown', e => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = sourceEditor.selectionStart;
+      const end = sourceEditor.selectionEnd;
+      sourceEditor.value = sourceEditor.value.slice(0, start) + '    ' + sourceEditor.value.slice(end);
+      sourceEditor.selectionStart = sourceEditor.selectionEnd = start + 4;
+      syncLineNumbers();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      saveRawSource();
+    }
+  });
+
+  function renderSourceEditor(syntaxOk = true, syntaxError = '') {
+    const script = getSelectedScript();
+    const errEl = q('[data-cd-source-error]');
+    const pill = q('[data-cd-syntax-pill]');
+    const meta = q('[data-cd-source-meta]');
+    if (!script) {
+      sourceEditor.value = '';
+      sourceEditor.disabled = true;
+      q('[data-cd-save-source]').disabled = true;
+      meta.textContent = '请先选择一个已登记脚本。';
+      errEl.hidden = true;
+      syncLineNumbers();
+      return;
+    }
+    sourceEditor.disabled = false;
+    q('[data-cd-save-source]').disabled = false;
+    sourceEditor.value = state.sourceText;
+    syncLineNumbers();
+    meta.textContent = `${script.file_path} · ${formatBytes(script.file_size)} · Hash ${state.fileHash ? state.fileHash.slice(0, 10) : '—'}`;
+    if (syntaxOk) {
+      pill.className = 'cd-pill is-ok';
+      pill.lastElementChild.textContent = '语法正常';
+      errEl.hidden = true;
+    } else {
+      pill.className = 'cd-pill is-error';
+      pill.lastElementChild.textContent = '语法错误';
+      errEl.textContent = syntaxError || 'Python 语法校验失败';
+      errEl.hidden = false;
+    }
+  }
+
+  async function loadSourceAndBackups() {
+    const script = getSelectedScript();
+    if (!script) return;
+    try {
+      const [srcData, bakData] = await Promise.all([
+        apiFetch(`/api/comfy-deploy/scripts/${script.id}/source`),
+        apiFetch(`/api/comfy-deploy/scripts/${script.id}/backups`),
+      ]);
+      if (state.disposed || Number(state.selectedScriptId) !== Number(script.id)) return;
+      state.sourceText = srcData.source || '';
+      state.sourceLoaded = true;
+      state.sourceFileHash = srcData.file_hash || '';
+      state.sourceFileMtime = srcData.file_mtime ?? null;
+      state.sourceNewline = state.sourceText.includes('\r\n') ? '\r\n' : '\n';
+      state.backups = bakData.backups || [];
+      q('[data-cd-tab-backups-count]').textContent = String(state.backups.length);
+      renderSourceEditor(Boolean(srcData.syntax_ok), srcData.syntax_error || '');
+      renderBackupsList();
+      updateVisualDirtyIndicator();
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  }
+
+  async function saveRawSource() {
+    const script = getSelectedScript();
+    if (!script || !state.sourceLoaded) return;
+    const submittedValue = sourceEditor.value;
+    const savedSource = submittedValue.replace(/\r?\n/g, state.sourceNewline);
+    const errEl = q('[data-cd-source-error]');
+    errEl.hidden = true;
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/source`, {
+        method: 'PUT',
+        body: {
+          source: savedSource,
+          expected_hash: state.sourceFileHash,
+          expected_mtime: state.sourceFileMtime,
+        },
+      });
+      if (state.disposed || Number(state.selectedScriptId) !== Number(script.id)) return;
+      hideConflictBanners();
+      state.sourceText = savedSource;
+      state.sourceFileHash = data.file_hash || state.sourceFileHash;
+      state.sourceFileMtime = data.file_mtime ?? state.sourceFileMtime;
+      state.fileHash = data.file_hash || state.fileHash;
+      state.fileMtime = data.file_mtime ?? state.fileMtime;
+      if (data.parsed) {
+        state.parsed = data.parsed;
+        initVisualDraftFromParsed();
+        renderVisualEditor();
+      }
+      if (data.script) {
+        const idx = state.scripts.findIndex(s => Number(s.id) === Number(script.id));
+        if (idx >= 0) state.scripts[idx] = data.script;
+        renderScriptSelector();
+      }
+      // 保存期间新输入的草稿仍留在编辑器，不能被旧请求的回包覆盖。
+      if (sourceEditor.value === submittedValue) renderSourceEditor(true, '');
+      await loadBackupsOnly();
+      toast(data.message || '源码已保存并自动备份', 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (err.status === 409 && err.code === 'conflict') {
+        showConflictBanner(err);
+      } else if (err.code === 'syntax_error') {
+        const pill = q('[data-cd-syntax-pill]');
+        pill.className = 'cd-pill is-error';
+        pill.lastElementChild.textContent = err.details?.lineno ? `语法错误 · 第 ${err.details.lineno} 行` : '语法错误';
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+        toast(err.message, 'error');
+      } else {
+        toast(err.message, 'error');
+      }
+    }
+  }
+
+  async function loadBackupsOnly() {
+    const script = getSelectedScript();
+    if (!script) return;
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/backups`);
+      if (state.disposed || Number(state.selectedScriptId) !== Number(script.id)) return;
+      state.backups = data.backups || [];
+      q('[data-cd-tab-backups-count]').textContent = String(state.backups.length);
+      renderBackupsList();
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  }
+
+  function renderBackupsList() {
+    const list = q('[data-cd-backup-list]');
+    list.textContent = '';
+    const script = getSelectedScript();
+    if (!script || !state.backups.length) {
+      list.append(el('p', { className: 'cd-muted', textContent: '暂无历史备份，首次保存后自动生成。' }));
+      return;
+    }
+    for (const bak of state.backups) {
+      list.append(el('div', { className: 'cd-backup-item' },
+        el('strong', { className: 'cd-mono', textContent: bak.backup_id }),
+        el('small', { textContent: `${bak.created_at} · ${formatBytes(bak.size)} · #${String(bak.hash || '').slice(0, 8)}` }),
+        el('div', { className: 'cd-row-actions' },
+          el('button', {
+            type: 'button',
+            className: 'cd-btn cd-btn-secondary cd-btn-sm',
+            textContent: '对比 Diff',
+            onClick: () => previewBackupDiff(bak.backup_id),
+          }),
+          el('button', {
+            type: 'button',
+            className: 'cd-btn cd-btn-warn cd-btn-sm',
+            textContent: '一键回滚',
+            onClick: () => confirmRollbackBackup(bak.backup_id),
+          })
+        )
+      ));
+    }
+  }
+
+  async function previewBackupDiff(backupId) {
+    const script = getSelectedScript();
+    if (!script) return;
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/backups/${encodeURIComponent(backupId)}/diff`);
+      if (state.disposed) return;
+      openDiffDialog({
+        title: `备份差异对比 · ${backupId}`,
+        subtitle: '绿色 (+) 表示回滚至该备份将恢复的内容，红色 (-) 表示当前文件将被替换的内容',
+        diffInfo: data,
+        confirmText: '回滚到此备份',
+        onConfirm: () => executeRollbackBackup(backupId),
+      });
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  }
+
+  function confirmRollbackBackup(backupId) {
+    openConfirmDialog({
+      eyebrow: 'ROLLBACK BACKUP',
+      title: `确认回滚到备份 ${backupId}？`,
+      message: '回滚前会自动把当前磁盘版本另存为一份新备份，确保随时可逆。',
+      confirmText: '确认回滚',
+      onConfirm: () => executeRollbackBackup(backupId),
+    });
+  }
+
+  async function executeRollbackBackup(backupId) {
+    const script = getSelectedScript();
+    if (!script) return;
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}/backups/${encodeURIComponent(backupId)}/rollback`, {
+        method: 'POST',
+        body: { expected_hash: state.fileHash, expected_mtime: state.fileMtime },
+      });
+      if (state.disposed || Number(state.selectedScriptId) !== Number(script.id)) return;
+      hideConflictBanners();
+      toast(data.message || '回滚成功', 'success');
+      await loadSelectedScriptData(true);
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (err.status === 409 && err.code === 'conflict') {
+        showConflictBanner(err);
+      } else {
+        toast(err.message, 'error');
+      }
+    }
+  }
+
+  q('[data-cd-source-reload]').addEventListener('click', loadSourceAndBackups);
+  q('[data-cd-save-source]').addEventListener('click', saveRawSource);
+  q('[data-cd-refresh-backups]').addEventListener('click', loadBackupsOnly);
+
+  // ------------------------------------------------------------------
+  // 标签 4：Volume 文件浏览、直传/网页上传、删除、配置与 Profile 切换
+  // ------------------------------------------------------------------
+  function getActiveVolumeName() {
+    const custom = q('[data-cd-volume-custom]').value.trim();
+    if (custom) return custom;
+    return q('[data-cd-volume-select]').value || state.currentVolume || '';
+  }
+
+  function renderVolumeSelect() {
+    const sel = q('[data-cd-volume-select]');
+    const names = [];
+    const script = getSelectedScript();
+    if (script?.volume_name) names.push(script.volume_name);
+    (state.parsed?.volumes || []).forEach(v => { if (v.name && !names.includes(v.name)) names.push(v.name); });
+    state.volumes.forEach(v => { if (v.name && !names.includes(v.name)) names.push(v.name); });
+    if (!names.length) names.push('hf-hub-cache');
+    if (!state.currentVolume || !names.includes(state.currentVolume)) state.currentVolume = names[0];
+    sel.textContent = '';
+    names.forEach(name => {
+      const opt = el('option', { value: name, textContent: name });
+      if (name === state.currentVolume) opt.selected = true;
+      sel.append(opt);
+    });
+  }
+
+  function renderVolumeBreadcrumbs(pathStr) {
+    const box = q('[data-cd-volume-breadcrumbs]');
+    box.textContent = '';
+    const cleaned = '/' + String(pathStr || '/').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const parts = cleaned === '/' ? [] : cleaned.slice(1).split('/').filter(Boolean);
+    box.append(el('button', {
+      type: 'button',
+      className: 'cd-chip' + (!parts.length ? ' is-active' : ''),
+      textContent: '/',
+      onClick: () => loadVolumeFiles(getActiveVolumeName(), '/', true),
+    }));
+    let acc = '';
+    parts.forEach((part, idx) => {
+      acc += '/' + part;
+      const target = acc;
+      box.append(el('span', { className: 'cd-muted', textContent: '/' }));
+      box.append(el('button', {
+        type: 'button',
+        className: 'cd-chip' + (idx === parts.length - 1 ? ' is-active' : ''),
+        textContent: part,
+        onClick: () => loadVolumeFiles(getActiveVolumeName(), target, true),
+      }));
+    });
+  }
+
+  async function loadVolumesList(showToast = false) {
+    try {
+      const data = await apiFetch('/api/comfy-deploy/volumes');
+      if (state.disposed) return;
+      state.volumes = data.volumes || [];
+      renderVolumeSelect();
+      if (showToast) toast(`已获取 ${state.volumes.length} 个 Modal Volume`, 'success');
+    } catch (err) {
+      if (!isAbortError(err) && showToast) toast(err.message, 'error');
+    }
+  }
+
+  async function loadVolumeFiles(volName, pathStr, showToast = false) {
+    const vol = String(volName || '').trim();
+    if (!vol) { toast('请先选择或填写 Volume 名称', 'warning'); return; }
+    const normPath = String(pathStr || '/').trim() || '/';
+    state.currentVolume = vol;
+    state.currentVolPath = normPath;
+    q('[data-cd-volume-path]').value = normPath;
+    const remoteDir = normPath.endsWith('/') ? normPath : normPath + '/';
+    q('[data-cd-vol-put-remote]').value = remoteDir;
+    q('[data-cd-vol-upload-remote]').value = remoteDir;
+    renderVolumeBreadcrumbs(normPath);
+
+    const tbody = q('[data-cd-volume-files-body]');
+    tbody.textContent = '';
+    tbody.append(el('tr', null, el('td', { colSpan: 5, className: 'cd-muted', textContent: '正在加载目录列表…' })));
+    try {
+      const params = new URLSearchParams({ path: normPath });
+      const data = await apiFetch(`/api/comfy-deploy/volumes/${encodeURIComponent(vol)}/files?${params.toString()}`);
+      if (state.disposed || state.currentVolume !== vol || state.currentVolPath !== normPath) return;
+      const files = data.files || [];
+      tbody.textContent = '';
+      if (!files.length) {
+        tbody.append(el('tr', null, el('td', { colSpan: 5, className: 'cd-muted', textContent: '该目录为空' })));
+        return;
+      }
+      for (const f of files) {
+        const isDir = f.type === 'dir';
+        const fullPath = String(f.path || f.filename || '').startsWith('/')
+          ? String(f.path || f.filename)
+          : (normPath.replace(/\/+$/, '') + '/' + String(f.filename || ''));
+        const nameNode = isDir
+          ? el('button', {
+              type: 'button',
+              className: 'cd-btn cd-btn-ghost cd-btn-sm cd-mono',
+              textContent: '📁 ' + (f.filename || fullPath),
+              onClick: () => loadVolumeFiles(vol, fullPath, false),
+            })
+          : el('span', { className: 'cd-mono', textContent: '📄 ' + (f.filename || fullPath) });
+        tbody.append(el('tr', null,
+          el('td', null, nameNode),
+          el('td', null, el('span', { className: 'cd-pill' + (isDir ? ' is-accent' : ''), textContent: isDir ? '目录' : '文件' })),
+          el('td', { className: 'cd-mono cd-muted', textContent: f.size || '—' }),
+          el('td', { className: 'cd-muted', textContent: f.modified_at || '—' }),
+          el('td', null,
+            el('button', {
+              type: 'button',
+              className: 'cd-btn cd-btn-danger cd-btn-sm',
+              textContent: '删除',
+              onClick: () => confirmVolumeRemove(vol, fullPath, isDir),
+            })
+          )
+        ));
+      }
+      if (showToast) toast(`已加载 ${vol}:${normPath}`, 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      tbody.textContent = '';
+      tbody.append(el('tr', null, el('td', { colSpan: 5, className: 'cd-muted', textContent: `加载失败：${err.message}` })));
+      toast(err.message, 'error');
+    }
+  }
+
+  function confirmVolumeRemove(vol, remotePath, isDir) {
+    openConfirmDialog({
+      eyebrow: 'DELETE VOLUME ENTRY',
+      title: `确认删除 Volume 中的${isDir ? '目录' : '文件'}？`,
+      message: isDir
+        ? `将递归删除目录「${remotePath}」及其全部内容，操作不可撤销。`
+        : `将永久删除远端文件「${remotePath}」，操作不可撤销。`,
+      preview: `modal volume rm ${isDir ? '-r ' : ''}${vol} ${remotePath}`,
+      confirmText: '确认删除',
+      onConfirm: async () => {
+        try {
+          const data = await apiFetch(`/api/comfy-deploy/volumes/${encodeURIComponent(vol)}/rm`, {
+            method: 'POST',
+            body: {
+              remote_path: remotePath,
+              recursive: isDir,
+              script_id: state.selectedScriptId,
+            },
+          });
+          if (state.disposed) return;
+          toast(`已提交删除作业 #${data.job.id}`, 'success');
+          setActiveTab('console', true);
+          attachJobLogStream(data.job.id, data.job);
+          await refreshJobsList();
+        } catch (err) {
+          if (!isAbortError(err)) toast(err.message, 'error');
+        }
+      },
+    });
+  }
+
+  q('[data-cd-refresh-volumes]').addEventListener('click', () => loadVolumesList(true));
+  q('[data-cd-volume-select]').addEventListener('change', e => {
+    state.currentVolume = e.target.value;
+  });
+  q('[data-cd-volume-browse]').addEventListener('click', () => {
+    loadVolumeFiles(getActiveVolumeName(), q('[data-cd-volume-path]').value, true);
+  });
+  q('[data-cd-volume-up]').addEventListener('click', () => {
+    const parts = String(q('[data-cd-volume-path]').value || '/').split('/').filter(Boolean);
+    parts.pop();
+    const parent = '/' + parts.join('/');
+    loadVolumeFiles(getActiveVolumeName(), parent, false);
+  });
+
+  // 本地路径直传 modal volume put
+  q('[data-cd-vol-put-form]').addEventListener('submit', async e => {
+    e.preventDefault();
+    const vol = getActiveVolumeName();
+    if (!vol) { toast('请先选择 Volume', 'warning'); return; }
+    const localPath = q('[data-cd-vol-local-path]').value.trim();
+    const remotePath = q('[data-cd-vol-put-remote]').value.trim() || '/';
+    const force = Boolean(q('[data-cd-vol-put-force]').checked);
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/volumes/${encodeURIComponent(vol)}/put`, {
+        method: 'POST',
+        body: {
+          local_path: localPath,
+          remote_path: remotePath,
+          force,
+          script_id: state.selectedScriptId,
+        },
+      });
+      if (state.disposed) return;
+      toast(`已启动本地直传作业 #${data.job.id}`, 'success');
+      setActiveTab('console', true);
+      attachJobLogStream(data.job.id, data.job);
+      await refreshJobsList();
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  });
+
+  // 浏览器文件 multipart 上传（XHR 带上传进度）
+  q('[data-cd-vol-upload-form]').addEventListener('submit', e => {
+    e.preventDefault();
+    const vol = getActiveVolumeName();
+    const fileInput = q('[data-cd-vol-upload-file]');
+    const file = fileInput.files && fileInput.files[0];
+    if (!vol || !file) { toast('请选择目标 Volume 与上传文件', 'warning'); return; }
+    const remotePath = q('[data-cd-vol-upload-remote]').value.trim() || '/';
+    const force = Boolean(q('[data-cd-vol-upload-force]').checked);
+    const progWrap = q('[data-cd-vol-upload-progress]');
+    const progBar = q('[data-cd-vol-upload-bar]');
+    const progText = q('[data-cd-vol-upload-text]');
+    const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+
+    progWrap.hidden = false;
+    progBar.style.width = '0%';
+    progText.textContent = '正在上传…';
+    submitBtn.disabled = true;
+
+    const formData = new FormData();
+    formData.append('file', file, file.name);
+    formData.append('remote_path', remotePath);
+    formData.append('force', force ? 'true' : 'false');
+    if (state.selectedScriptId) formData.append('script_id', String(state.selectedScriptId));
+
+    const xhr = new XMLHttpRequest();
+    state.activeXhrs.add(xhr);
+    xhr.open('POST', `/api/comfy-deploy/volumes/${encodeURIComponent(vol)}/upload`);
+    xhr.responseType = 'json';
+    xhr.upload.addEventListener('progress', ev => {
+      if (!ev.lengthComputable || state.disposed) return;
+      const pct = Math.round(ev.loaded / ev.total * 100);
+      progBar.style.width = pct + '%';
+      progText.textContent = `${pct}%`;
+    });
+    xhr.addEventListener('load', () => {
+      state.activeXhrs.delete(xhr);
+      submitBtn.disabled = false;
+      if (state.disposed) return;
+      if (xhr.status === 202 && xhr.response?.job) {
+        progBar.style.width = '100%';
+        progText.textContent = '已提交';
+        fileInput.value = '';
+        toast(`文件已中转并启动上传作业 #${xhr.response.job.id}`, 'success');
+        setActiveTab('console', true);
+        attachJobLogStream(xhr.response.job.id, xhr.response.job);
+        refreshJobsList();
+        deferPageTask(() => { progWrap.hidden = true; }, 1200);
+      } else {
+        progWrap.hidden = true;
+        toast(xhr.response?.error?.message || `上传失败（HTTP ${xhr.status}）`, 'error');
+      }
+    });
+    xhr.addEventListener('error', () => {
+      state.activeXhrs.delete(xhr);
+      submitBtn.disabled = false;
+      if (!state.disposed) {
+        progWrap.hidden = true;
+        toast('文件上传失败，请检查本地服务连接', 'error');
+      }
+    });
+    xhr.send(formData);
+  });
+
+  // 环境配置表单 & Profile 列表
+  function fillConfigForm() {
+    const c = state.config || {};
+    q('[data-cd-cfg-modal-bin]').value = c.modal_bin || '';
+    q('[data-cd-cfg-proxy]').value = c.proxy || '';
+    q('[data-cd-cfg-timeout]').value = String(c.warmup_timeout_sec ?? 60);
+    q('[data-cd-cfg-retries]').value = String(c.warmup_retries ?? 6);
+    q('[data-cd-cfg-backups]').value = String(c.max_backups_per_script ?? 30);
+  }
+
+  q('[data-cd-config-form]').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const updated = await apiFetch('/api/comfy-deploy/config', {
+        method: 'PUT',
+        body: {
+          modal_bin: q('[data-cd-cfg-modal-bin]').value.trim(),
+          proxy: q('[data-cd-cfg-proxy]').value.trim(),
+          warmup_timeout_sec: Number(q('[data-cd-cfg-timeout]').value),
+          warmup_retries: Number(q('[data-cd-cfg-retries]').value),
+          max_backups_per_script: Number(q('[data-cd-cfg-backups]').value),
+        },
+      });
+      if (state.disposed) return;
+      state.config = updated;
+      fillConfigForm();
+      toast('环境与代理配置已保存', 'success');
+      await refreshEnvironment(false);
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  });
+
+  function renderProfilesList(profiles, currentProfile) {
+    const list = q('[data-cd-profile-list]');
+    list.textContent = '';
+    if (!profiles || !profiles.length) {
+      list.append(el('p', { className: 'cd-muted', textContent: '未检测到 Modal Profile，请先在本机执行 modal setup。' }));
+      return;
+    }
+    for (const p of profiles) {
+      const isActive = Boolean(p.active || (currentProfile && p.name === currentProfile));
+      list.append(el('div', { className: 'cd-profile-item' + (isActive ? ' is-active' : '') },
+        el('div', null,
+          el('strong', { className: 'cd-mono', textContent: p.name }),
+          p.workspace ? el('div', { className: 'cd-muted', textContent: 'Workspace：' + p.workspace }) : null
+        ),
+        isActive
+          ? el('span', { className: 'cd-pill is-ok' }, el('i'), el('span', { textContent: '当前激活' }))
+          : el('button', {
+              type: 'button',
+              className: 'cd-btn cd-btn-secondary cd-btn-sm',
+              textContent: '切换激活',
+              onClick: async () => {
+                try {
+                  const res = await apiFetch('/api/comfy-deploy/profiles/activate', {
+                    method: 'POST',
+                    body: { profile: p.name },
+                  });
+                  if (state.disposed) return;
+                  toast(res.message || `已切换至 ${p.name}`, 'success');
+                  await refreshEnvironment(false);
+                } catch (err) {
+                  if (!isAbortError(err)) toast(err.message, 'error');
+                }
+              },
+            })
+      ));
+    }
+  }
+
+  qa('[data-cd-refresh-env]').forEach(btn => btn.addEventListener('click', () => refreshEnvironment(true)));
+  q('[data-cd-refresh-profiles]').addEventListener('click', async () => {
+    try {
+      const data = await apiFetch('/api/comfy-deploy/profiles');
+      if (state.disposed) return;
+      renderProfilesList(data.profiles || [], data.current_profile || '');
+      toast('Profile 列表已刷新', 'success');
+    } catch (err) {
+      if (!isAbortError(err)) toast(err.message, 'error');
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // 脚本管理弹窗：登记已有 / 模板新建 / 发现上级脚本 / 编辑元信息与移除
+  // ------------------------------------------------------------------
+  qa('[data-cd-open-register]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      q('[data-cd-reg-error]').hidden = true;
+      q('[data-cd-register-form]').reset();
+      q('[data-cd-register-dialog]').showModal();
+    });
+  });
+
+  q('[data-cd-register-form]').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = q('[data-cd-reg-error]');
+    errEl.hidden = true;
+    try {
+      const data = await apiFetch('/api/comfy-deploy/scripts/register', {
+        method: 'POST',
+        body: {
+          file_path: q('[data-cd-reg-path]').value.trim(),
+          name: q('[data-cd-reg-name]').value.trim(),
+          notes: q('[data-cd-reg-notes]').value.trim(),
+        },
+      });
+      if (state.disposed) return;
+      q('[data-cd-register-dialog]').close();
+      state.selectedScriptId = Number(data.script.id);
+      await refreshScriptsList(true);
+      await loadSelectedScriptData(false);
+      toast(`已登记脚本「${data.script.name}」`, 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  });
+
+  qa('[data-cd-open-create]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      q('[data-cd-create-error]').hidden = true;
+      q('[data-cd-create-dialog]').showModal();
+    });
+  });
+
+  q('[data-cd-create-form]').addEventListener('submit', async e => {
+    e.preventDefault();
+    const errEl = q('[data-cd-create-error]');
+    errEl.hidden = true;
+    try {
+      const data = await apiFetch('/api/comfy-deploy/scripts/create', {
+        method: 'POST',
+        body: {
+          name: q('[data-cd-create-name]').value.trim(),
+          filename: q('[data-cd-create-filename]').value.trim(),
+          app_name: q('[data-cd-create-app]').value.trim(),
+          volume_name: q('[data-cd-create-volume]').value.trim(),
+          gpu_type: q('[data-cd-create-gpu]').value,
+          scaledown_window_seconds: Number(q('[data-cd-create-scaledown]').value),
+          timeout_seconds: Number(q('[data-cd-create-timeout]').value),
+          notes: q('[data-cd-create-notes]').value.trim(),
+        },
+      });
+      if (state.disposed) return;
+      q('[data-cd-create-dialog]').close();
+      state.selectedScriptId = Number(data.script.id);
+      await refreshScriptsList(true);
+      await loadSelectedScriptData(false);
+      toast(`已新建并登记脚本「${data.script.name}」`, 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  });
+
+  qa('[data-cd-open-discover]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const dlg = q('[data-cd-discover-dialog]');
+      const list = q('[data-cd-candidate-list]');
+      list.textContent = '';
+      list.append(el('p', { className: 'cd-muted', textContent: '正在扫描上级目录候选脚本…' }));
+      dlg.showModal();
+      try {
+        const data = await apiFetch('/api/comfy-deploy/candidates');
+        if (state.disposed) return;
+        const candidates = data.candidates || [];
+        list.textContent = '';
+        if (!candidates.length) {
+          list.append(el('p', { className: 'cd-muted', textContent: '未在上级目录发现 Modal 部署脚本，可使用「登记已有脚本」手动输入路径。' }));
+          return;
+        }
+        for (const c of candidates) {
+          list.append(el('div', { className: 'cd-candidate-item' },
+            el('div', { style: 'min-width:0;' },
+              el('strong', { className: 'cd-mono', textContent: c.filename }),
+              el('div', { className: 'cd-muted cd-mono', style: 'font-size:11px; overflow:hidden; text-overflow:ellipsis;', textContent: c.file_path }),
+              el('div', { className: 'cd-row-actions', style: 'margin-top:6px; flex-wrap:wrap;' },
+                c.app_name ? el('span', { className: 'cd-pill is-accent', textContent: 'App: ' + c.app_name }) : null,
+                c.gpu_type ? el('span', { className: 'cd-pill', textContent: 'GPU: ' + c.gpu_type }) : null,
+                c.volume_name ? el('span', { className: 'cd-pill', textContent: 'Vol: ' + c.volume_name }) : null
+              )
+            ),
+            c.registered
+              ? el('span', { className: 'cd-pill is-ok', textContent: '已登记' })
+              : el('button', {
+                  type: 'button',
+                  className: 'cd-btn cd-btn-sm',
+                  textContent: '一键登记',
+                  onClick: async ev => {
+                    const b = ev.currentTarget;
+                    b.disabled = true;
+                    try {
+                      const reg = await apiFetch('/api/comfy-deploy/scripts/register', {
+                        method: 'POST',
+                        body: { file_path: c.file_path, name: c.suggested_name || c.filename },
+                      });
+                      if (state.disposed) return;
+                      b.replaceWith(el('span', { className: 'cd-pill is-ok', textContent: '已登记' }));
+                      state.selectedScriptId = Number(reg.script.id);
+                      await refreshScriptsList(true);
+                      await loadSelectedScriptData(false);
+                      toast(`已登记「${reg.script.name}」`, 'success');
+                    } catch (err) {
+                      b.disabled = false;
+                      if (!isAbortError(err)) toast(err.message, 'error');
+                    }
+                  },
+                })
+          ));
+        }
+      } catch (err) {
+        if (isAbortError(err)) return;
+        list.textContent = '';
+        list.append(el('p', { className: 'form-error', textContent: err.message }));
+      }
+    });
+  });
+
+  q('[data-cd-open-meta]').addEventListener('click', () => {
+    const script = getSelectedScript();
+    if (!script) return;
+    q('[data-cd-meta-error]').hidden = true;
+    q('[data-cd-meta-name]').value = script.name || '';
+    q('[data-cd-meta-url]').value = script.last_deploy_url || '';
+    q('[data-cd-meta-notes]').value = script.notes || '';
+    q('[data-cd-meta-dialog]').showModal();
+  });
+
+  q('[data-cd-meta-form]').addEventListener('submit', async e => {
+    e.preventDefault();
+    const script = getSelectedScript();
+    if (!script) return;
+    const errEl = q('[data-cd-meta-error]');
+    errEl.hidden = true;
+    try {
+      const data = await apiFetch(`/api/comfy-deploy/scripts/${script.id}`, {
+        method: 'PATCH',
+        body: {
+          name: q('[data-cd-meta-name]').value.trim(),
+          last_deploy_url: q('[data-cd-meta-url]').value.trim(),
+          notes: q('[data-cd-meta-notes]').value.trim(),
+        },
+      });
+      if (state.disposed) return;
+      q('[data-cd-meta-dialog]').close();
+      const idx = state.scripts.findIndex(s => Number(s.id) === Number(script.id));
+      if (idx >= 0) state.scripts[idx] = data.script;
+      q('[data-cd-warmup-url]').value = data.script.last_deploy_url || '';
+      renderScriptSelector();
+      toast('脚本信息已更新', 'success');
+    } catch (err) {
+      if (isAbortError(err)) return;
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  });
+
+  q('[data-cd-remove-script]').addEventListener('click', () => {
+    const script = getSelectedScript();
+    if (!script) return;
+    q('[data-cd-meta-dialog]').close();
+    openConfirmDialog({
+      eyebrow: 'REMOVE FROM LEDGER',
+      title: `仅从台账移除「${script.name}」？`,
+      message: '此操作只删除本地台账登记记录，绝不会删除磁盘上的原始 .py 脚本文件。',
+      preview: script.file_path,
+      confirmText: '确认移除',
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(`/api/comfy-deploy/scripts/${script.id}`, { method: 'DELETE' });
+          if (state.disposed) return;
+          toast(res.message || '已从台账移除', 'success');
+          state.selectedScriptId = null;
+          await refreshScriptsList(true);
+          await loadSelectedScriptData(false);
+        } catch (err) {
+          if (!isAbortError(err)) toast(err.message, 'error');
+        }
+      },
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // 生命周期事件与 SPA 切页资源彻底清理（__wardrobePageCleanup）
+  // ------------------------------------------------------------------
+  function onVisibilityChange() {
+    if (document.hidden) {
+      if (state.pollTimer) { window.clearTimeout(state.pollTimer); state.pollTimer = 0; }
+    } else {
+      scheduleJobPollIfNeeded();
+    }
+  }
+
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  window.__wardrobePageCleanup = () => {
+    state.disposed = true;
+    stopLogStreams(false);
+    if (state.pollTimer) { window.clearTimeout(state.pollTimer); state.pollTimer = 0; }
+    if (state.toastTimer) { window.clearTimeout(state.toastTimer); state.toastTimer = 0; }
+    state.activeControllers.forEach(c => { try { c.abort(); } catch (_) {} });
+    state.activeControllers.clear();
+    state.activeXhrs.forEach(xhr => {
+      try { if (xhr.readyState !== XMLHttpRequest.DONE) xhr.abort(); } catch (_) {}
+    });
+    state.activeXhrs.clear();
+    state.deferredTimers.forEach(timer => window.clearTimeout(timer));
+    state.deferredTimers.clear();
+    state.objectUrls.forEach(url => URL.revokeObjectURL(url));
+    state.objectUrls.clear();
+    state.pendingConfirmAction = null;
+    state.pendingDiffAction = null;
+    const toastBox = document.querySelector('.ws-toast');
+    if (toastBox) toastBox.classList.remove('show');
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    closeAllDialogs();
+    window.__wardrobePageCleanup = null;
+  };
+
+  // 页面初始化
+  fillConfigForm();
+  renderScriptSelector();
+  renderVolumeSelect();
+  renderVolumeBreadcrumbs('/');
+  const initialTab = new URLSearchParams(location.search).get('tab')
+    || (() => { try { return sessionStorage.getItem('comfy_deploy_tab'); } catch (_) { return null; } })()
+    || 'console';
+  setActiveTab(initialTab, false);
+  refreshEnvironment(false);
+  loadSelectedScriptData(false);
+})();
+</script>
+{% endblock %}

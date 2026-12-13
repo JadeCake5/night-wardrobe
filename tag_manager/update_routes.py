@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 
 from fastapi import APIRouter, Request
@@ -44,6 +45,8 @@ def update_page(request: Request):
 
 
 _update_cache = {"result": None, "timestamp": 0.0}
+_update_apply_lock = threading.Lock()
+
 
 @router.get("/api/update/check")
 def check_update():
@@ -61,9 +64,19 @@ def check_update():
 
 @router.post("/api/update/apply")
 def apply_update():
-    service = _build_service()
+    # 非阻塞互斥锁防止并发触发更新覆盖落盘；成功后立即失效 60s 检查缓存
+    if not _update_apply_lock.acquire(blocking=False):
+        return error_response(
+            GithubUpdateError("update_in_progress", "已有在线更新正在执行中，请勿重复提交", 409)
+        )
     try:
-        result = service.apply()
-    except GithubUpdateError as exc:
-        return error_response(exc)
-    return result
+        service = _build_service()
+        try:
+            result = service.apply()
+        except GithubUpdateError as exc:
+            return error_response(exc)
+        _update_cache["result"] = None
+        _update_cache["timestamp"] = 0.0
+        return result
+    finally:
+        _update_apply_lock.release()

@@ -16,6 +16,7 @@ SPA_TEMPLATES = [
     "characters.html",
     "recipes.html",
     "loras.html",
+    "comfy_deploy.html",
 ]
 
 INLINE_SCRIPT_RE = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S)

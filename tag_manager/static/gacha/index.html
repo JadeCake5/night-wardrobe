@@ -97,11 +97,30 @@
                 opacity: 0.6 !important;
             }
         }
+
+        /* 嵌入桌面壳或 iframe 时隐藏左上角返回入口，防止 AppShell 画中画套娃 */
+        html.gacha-embed #back-to-wardrobe-link {
+            display: none !important;
+        }
     </style>
+    <script>
+        (() => {
+            let embedded = false;
+            try {
+                const params = new URLSearchParams(window.location.search);
+                embedded = params.get('embed') === '1' || window.self !== window.top;
+            } catch (_) {
+                embedded = true;
+            }
+            if (embedded) {
+                document.documentElement.classList.add('gacha-embed');
+            }
+        })();
+    </script>
 </head>
 
 <body>
-    <a href="/" class="fixed left-3 top-3 z-50 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs text-slate-300 shadow-lg backdrop-blur hover:border-pink-500/50 hover:text-white">← 返回衣柜</a>
+    <a id="back-to-wardrobe-link" href="/" class="fixed left-3 top-3 z-50 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs text-slate-300 shadow-lg backdrop-blur hover:border-pink-500/50 hover:text-white">← 返回衣柜</a>
     <div id="root"></div>
     <script>
         (() => {

@@ -25,3 +25,9 @@ build/
 node_modules/
 .pytest_cache/
 *.log
+tag_manager/comfy_deploy/
+tag_manager/comfy_deploy_config.json
+tag_manager/desktop/release/
+tag_manager/desktop/dist-electron/
+tag_manager/desktop/.vite/
+.claude/

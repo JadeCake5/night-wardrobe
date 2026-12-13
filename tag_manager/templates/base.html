@@ -3,15 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <title>夜之主衣柜</title>
-  <link rel="stylesheet" href="/static/style.css?v=96">
+  <link rel="stylesheet" href="/static/style.css?v=98&amp;icon=a">
 </head>
-<body>
+<body{% if request is defined and request.query_params.get('embed') == '1' %} class="is-embedded"{% endif %}>
   <div class="app-layout">
     <aside class="app-sidebar">
       <a class="brand" href="/">
-        <span class="brand-mark">NW</span>
-        <span class="brand-copy">夜之主衣柜 <small>v1.27.2</small></span>
+        <img class="brand-mark" src="/static/favicon.svg" alt="月钩衣架" width="34" height="34">
+        <span class="brand-copy">夜之主衣柜 <small>v1.28.0</small></span>
       </a>
       <nav class="side-nav" data-main-nav aria-label="主导航">
         <a class="nav-item" href="/tags" title="Tag 库">
@@ -54,6 +55,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zm4 3v4h4V7zm6 0v4h2V7zM8 13v4h2v-4zm4 0v4h4v-4z"/></svg>
           <span>抽卡</span>
         </a>
+        <a class="nav-item" href="/comfy-deploy" title="部署管理">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M4 4h16v6H4V4Zm3 2v2h2V6H7Zm4 0v2h6V6h-6ZM4 14h16v6H4v-6Zm3 2v2h2v-2H7Zm4 0v2h6v-2h-6Z"/></svg>
+          <span>部署管理</span>
+        </a>
         <a class="nav-item" href="/update" title="检查更新">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4a8 8 0 1 0 8 8h-2a6 6 0 1 1-6-6V4zm1 0v5.59l4.7-4.7-1.4-1.42L13 3.17V4z"/></svg>
           <span>检查更新</span>
@@ -70,6 +75,31 @@
     const nav = document.querySelector('[data-main-nav]');
     const main = document.querySelector('main');
     const overlay = document.getElementById('nav-loading');
+
+    function isEmbeddedMode() {
+      return document.body.classList.contains('is-embedded')
+        || new URLSearchParams(location.search).get('embed') === '1';
+    }
+
+    function syncEmbeddedState() {
+      if (isEmbeddedMode()) {
+        document.body.classList.add('is-embedded');
+      }
+    }
+
+    function withEmbedParam(rawUrl) {
+      if (!isEmbeddedMode()) return rawUrl;
+      try {
+        const parsed = new URL(rawUrl, location.href);
+        if (parsed.origin !== location.origin) return rawUrl;
+        parsed.searchParams.set('embed', '1');
+        return parsed.pathname + parsed.search + parsed.hash;
+      } catch (_err) {
+        return rawUrl;
+      }
+    }
+
+    syncEmbeddedState();
 
     function updateActiveNav(path) {
       nav.querySelectorAll('a').forEach(a => {
@@ -130,12 +160,13 @@
     var navBusyUrl = null;
 
     async function navigate(url, pushState) {
+      const targetUrl = withEmbedParam(url);
       const seq = ++navSeq;
       if (navAbort) navAbort.abort();
       const controller = new AbortController();
       navAbort = controller;
       navBusy = true;
-      navBusyUrl = url;
+      navBusyUrl = targetUrl;
       showOverlay();
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       if (seq !== navSeq) return 'superseded';
@@ -145,7 +176,7 @@
       if (isHeavyPage()) main.textContent = '';
 
       try {
-        const resp = await fetch(url, {signal: controller.signal});
+        const resp = await fetch(targetUrl, {signal: controller.signal});
         if (seq !== navSeq) return 'superseded';
         if (!resp.ok) { hideOverlay(); return false; }
         const html = await resp.text();
@@ -160,8 +191,9 @@
         execScripts(main);
         restoreTextareas();
         hideOverlay();
-        if (pushState) history.pushState(null, '', url);
-        updateActiveNav(new URL(url, location.origin).pathname);
+        if (pushState) history.pushState(null, '', targetUrl);
+        syncEmbeddedState();
+        updateActiveNav(new URL(targetUrl, location.origin).pathname);
         window.scrollTo(0, 0);
         return true;
       } catch(e) {
@@ -176,17 +208,43 @@
     nav.addEventListener('click', e => {
       const a = e.target.closest('a');
       if (!a || !a.getAttribute('href').startsWith('/')) return;
-      if (a.hasAttribute('data-full-load')) return;
+      const targetUrl = withEmbedParam(a.href);
+      if (a.hasAttribute('data-full-load')) {
+        if (isEmbeddedMode()) {
+          e.preventDefault();
+          location.href = targetUrl;
+        }
+        return;
+      }
       e.preventDefault();
       // 导航进行中忽略同链接重复点击，避免并发全量替换
-      if (navBusy && navBusyUrl === a.href) return;
-      navigate(a.href, true).then(ok => { if (ok === false) location.href = a.href; });
+      if (navBusy && navBusyUrl === targetUrl) return;
+      navigate(targetUrl, true).then(ok => { if (ok === false) location.href = targetUrl; });
     });
 
     document.querySelector('.brand').addEventListener('click', e => {
       e.preventDefault();
-      if (navBusy && navBusyUrl === location.origin + '/') return;
-      navigate('/', true).then(ok => { if (ok === false) location.href = '/'; });
+      const targetUrl = withEmbedParam('/');
+      if (navBusy && navBusyUrl === targetUrl) return;
+      navigate(targetUrl, true).then(ok => { if (ok === false) location.href = targetUrl; });
+    });
+
+    // 嵌入模式下点击主内容区或提示条中的站内页面链接时，自动补全 embed=1 避免双侧栏复现
+    document.addEventListener('click', e => {
+      if (!isEmbeddedMode() || e.defaultPrevented) return;
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target.closest('a[href]');
+      if (!a) return;
+      const rawHref = a.getAttribute('href') || '';
+      if (!rawHref || rawHref.startsWith('#')) return;
+      if (a.hasAttribute('download') || (a.target && a.target !== '_self')) return;
+      const parsed = new URL(a.href, location.href);
+      if (parsed.origin !== location.origin) return;
+      if (/^\/(?:api|static|gallery-files|workflow-files|lora-previews)(?:\/|$)/.test(parsed.pathname)) return;
+      const targetUrl = withEmbedParam(a.href);
+      if (targetUrl === a.pathname + a.search + a.hash) return;
+      e.preventDefault();
+      location.href = targetUrl;
     });
 
     window.addEventListener('popstate', () => { navigate(location.href, false); });

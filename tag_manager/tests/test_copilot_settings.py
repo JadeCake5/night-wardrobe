@@ -108,15 +108,32 @@ class CopilotSettingsApiTests(unittest.TestCase):
         self.assertEqual("新密钥", row["api_key"])
 
     def test与抽卡配置完全独置(self) -> None:
+        # 未单独配置工坊 Copilot 时，回退继承全局 llm_settings；单独配置后与抽卡/全局配置互不覆盖
         app_module.api_gacha_settings_post({
             "base_url": "https://gacha.invalid/v1",
             "api_key": "抽卡密钥",
             "model": "gacha-model",
         })
+        inherited = response_json(app_module.api_copilot_settings_get())
+        self.assertEqual("https://gacha.invalid/v1", inherited["base_url"])
+        self.assertEqual("gacha-model", inherited["model"])
+        self.assertTrue(inherited["has_key"])
+        self.assertNotIn("api_key", inherited)
+
+        app_module.api_copilot_settings_post({
+            "base_url": "https://copilot.invalid/v1",
+            "api_key": "助手密钥",
+            "model": "copilot-model",
+        })
+        app_module.api_gacha_settings_post({
+            "base_url": "https://gacha-new.invalid/v1",
+            "api_key": "新抽卡密钥",
+            "model": "gacha-new-model",
+        })
         public = response_json(app_module.api_copilot_settings_get())
-        self.assertEqual("", public["base_url"])
-        self.assertEqual("", public["model"])
-        self.assertFalse(public["has_key"])
+        self.assertEqual("https://copilot.invalid/v1", public["base_url"])
+        self.assertEqual("copilot-model", public["model"])
+        self.assertTrue(public["has_key"])
 
     def test关闭后助手端点返回400且不调用模型(self) -> None:
         app_module.api_copilot_settings_post({
@@ -438,8 +455,8 @@ class CopilotSettingsStaticTests(unittest.TestCase):
             self.assertIn(needle, self.tpl)
         for provider in ("硅基流动", "DeepSeek", "OpenAI 兼容"):
             self.assertIn(provider, self.tpl)
-        self.assertIn("v1.27.2", self.base)
-        self.assertIn("style.css?v=96", self.base)
+        self.assertIn("v1.28.0", self.base)
+        self.assertIn("style.css?v=98", self.base)
 
     def test脚本走JSON接口且不提交表单(self) -> None:
         for needle in ("/api/copilot/settings", "/api/copilot/models", "/api/copilot/test", "助手设置已保存"):

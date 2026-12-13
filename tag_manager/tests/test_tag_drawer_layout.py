@@ -104,9 +104,9 @@ class TagDrawerTemplateContractTests(unittest.TestCase):
 
     def test版本面(self) -> None:
         base_html = (Path(app_module.BASE_DIR) / "templates" / "base.html").read_text(encoding="utf-8")
-        self.assertIn("v1.27.2", base_html)
-        self.assertIn("style.css?v=96", base_html)
-        self.assertEqual(app_module.app.version, "1.27.2")
+        self.assertIn("v1.28.0", base_html)
+        self.assertIn("style.css?v=98", base_html)
+        self.assertEqual(app_module.app.version, "1.28.0")
 
     def test侧栏滚动布局(self) -> None:
         self.assertIn(".app-sidebar", self.style)

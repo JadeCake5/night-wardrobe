@@ -8,11 +8,19 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
 from .db import BASE_DIR, connect, init_db
-from .gallery import find_checkpoints_and_loras
+from .gallery import find_checkpoints_and_loras, metadata_value_to_text, parse_json
 
 WORKFLOW_DIR = BASE_DIR / "workflows"
 WORKFLOW_EXTENSIONS = {".json"}
+WORKFLOW_UPLOAD_EXTENSIONS = {".json", ".png"}
+PNG_NO_WORKFLOW_MESSAGE = "该 PNG 图片未内嵌 ComfyUI 工作流数据"
+
+
+class WorkflowPngMetadataError(ValueError):
+    """上传的 PNG 图片未内嵌有效 ComfyUI 工作流元数据时抛出。"""
 
 
 def ensure_workflow_dir() -> None:
@@ -111,12 +119,49 @@ def upsert_workflow_record(path: Path, title: str = "", category: str = "", note
         )
 
 
+def _is_valid_comfy_workflow_data(obj: Any) -> bool:
+    """校验解析后的 JSON 是否为有效的 ComfyUI workflow（含 nodes）或 API prompt 结构。"""
+    if not isinstance(obj, dict) or not obj:
+        return False
+    if isinstance(obj.get("nodes"), list):
+        return True
+    return any(
+        isinstance(value, dict) and ("class_type" in value or "inputs" in value)
+        for value in obj.values()
+    )
+
+
+def extract_workflow_json_from_png(data: bytes) -> bytes:
+    """复用图库 PNG 文本块解析能力，优先提取 workflow JSON，其次回退 prompt JSON。"""
+    with Image.open(io.BytesIO(data)) as img:
+        if (img.format or "").upper() != "PNG":
+            raise ValueError("只能上传有效的 PNG 图片或 JSON 工作流文件")
+        meta = {str(k): metadata_value_to_text(v) for k, v in img.info.items() if k != "exif"}
+    for key in ("workflow", "prompt"):
+        raw = meta.get(key, "")
+        if not raw:
+            continue
+        parsed = parse_json(raw)
+        if isinstance(parsed, str):
+            parsed = parse_json(parsed)
+        if _is_valid_comfy_workflow_data(parsed):
+            return json.dumps(parsed, ensure_ascii=False, indent=2).encode("utf-8")
+    raise WorkflowPngMetadataError(PNG_NO_WORKFLOW_MESSAGE)
+
+
 def save_workflow_bytes(data: bytes, filename: str, title: str = "", category: str = "", notes: str = "") -> Path:
+    if Path(filename).suffix.lower() == ".png":
+        data = extract_workflow_json_from_png(data)
     target = unique_workflow_path(filename)
     json.loads(data.decode("utf-8"))
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
-    upsert_workflow_record(target, title=title, category=category, notes=notes)
+    try:
+        target.write_bytes(data)
+        upsert_workflow_record(target, title=title, category=category, notes=notes)
+    except Exception:
+        # 仅清理本次新建文件，避免入库失败后留下半成品上传。
+        target.unlink(missing_ok=True)
+        raise
     return target
 
 
